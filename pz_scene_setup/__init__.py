@@ -11,7 +11,7 @@ import traceback
 
 import bpy
 
-from . import builder, fetch, library, paths, ui_assets
+from . import builder, fetch, library, paths, ui_area, ui_assets
 
 _SOURCES = []       # from fetch.sources()
 _SRC_ITEMS = []     # Blender needs dynamic enum items kept alive in Python
@@ -641,6 +641,7 @@ def register():
     for c in CLASSES:
         bpy.utils.register_class(c)
     ui_assets.register()
+    ui_area.register()
     wm = bpy.types.WindowManager
     wm.pzss_src_kind = bpy.props.EnumProperty(name="Source", items=[
         ("SP", "Single-player save", "A save in your Zomboid/Saves folder"),
@@ -669,6 +670,7 @@ def unregister():
     for p in WM_PROPS:
         if hasattr(wm, p):
             delattr(wm, p)
+    ui_area.unregister()
     ui_assets.unregister()
     for c in reversed(CLASSES):
         bpy.utils.unregister_class(c)

@@ -39,3 +39,10 @@ details, server names, local paths, or images of players' characters in it.
 - Character keys are de-duplicated (`Mell_2`) and `source`/`players`/`roles`/`looks_summary` are reserved (0.3.0).
 - Security review 2026-12-13: no vulnerabilities (password never stored/logged, TOFU host keys, read-only fixed
   downloads, player names cleaned before use as file names, item names only matched against existing files).
+- 0.4.0 (step 3, batch 1): Import area. `area.py` (no bpy: reads FMG PZ2Blender Area Export files, FORMAT 1; lists
+  `Zomboid/Lua/FMGPZ2Blender` (single player + hosted write there) or downloads a server's `<zomboid dir>/Lua/FMGPZ2Blender/*.txt`
+  with `sftp.download_folder`), `area_build.py` (Builder.run() generator: Viewpoint model / floor / wall panel by the exported
+  tile flags (N edge y=+0.5, W edge x=-0.5, NW both) / library piece; overlays on floors and walls; one mesh per piece;
+  roofs skipped until batch 2; vehicle yaw sign is a guess, `VEH_TURN_SIGN`), `ui_area.py` (panel "Import area", timer
+  build). Headless test 2026-12-13 on 2 real exports: 1,241 objects in 33 s, 1,503 in 56 s (first run builds the library).
+  Plan: `docs/step3_plan.md`. The mod: `D:\PZ Modding Projects\FMG-PZ2Blender-Area-Export`.

@@ -19,6 +19,53 @@ def _exists(sftp, path):
         return False
 
 
+def _connect(profile, password, known_hosts, log):
+    import paramiko
+    client = paramiko.SSHClient()
+    if os.path.isfile(known_hosts):
+        client.load_host_keys(known_hosts)
+    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())   # new hosts only; changed keys still fail
+    log(f"connecting to {profile['host']}:{profile['port']} as {profile['username']}")
+    try:
+        client.connect(profile["host"], port=int(profile["port"]), username=profile["username"], password=password,
+                       look_for_keys=False, allow_agent=False, timeout=20)
+    except paramiko.AuthenticationException:
+        raise RuntimeError("login refused: wrong password or username")
+    finally:
+        password = None
+    os.makedirs(os.path.dirname(known_hosts), exist_ok=True)
+    client.save_host_keys(known_hosts)
+    return client
+
+
+def download_folder(profile, password, rel, out_dir, known_hosts, log, suffix=".txt"):
+    """Copy every <suffix> file in <zomboid dir>/<rel> (e.g. Lua/FMGPZ2Blender) into out_dir. Read-only.
+    Returns the local file names."""
+    client = _connect(profile, password, known_hosts, log)
+    password = None
+    try:
+        sftp = client.open_sftp()
+        dirs = [profile["zomboid_dir"]] if profile.get("zomboid_dir") else list(ZOMBOID_DIRS)
+        base = next((d for d in dirs if _exists(sftp, posixpath.join(d, rel))), None)
+        if base is None:
+            raise RuntimeError(f"no {rel} folder on the server (looked in: "
+                               + ", ".join(d or "home folder" for d in dirs) + "). Export an area in-game first")
+        folder = posixpath.join(base, rel)
+        os.makedirs(out_dir, exist_ok=True)
+        got = []
+        for name in sorted(sftp.listdir(folder)):
+            safe = os.path.basename(name)
+            if not safe.endswith(suffix) or safe != name or safe.startswith("."):
+                continue
+            size = sftp.stat(posixpath.join(folder, name)).st_size
+            log(f"downloading {name} ({size / 1024:.0f} KB)")
+            sftp.get(posixpath.join(folder, name), os.path.join(out_dir, safe))
+            got.append(safe)
+        return got
+    finally:
+        client.close()
+
+
 def download(profile, password, out_dir, known_hosts, log):
     """Copy players.db, the server .ini (mod list) and the server db (admin roles) into out_dir.
     profile: dict with host, port, username, server (server name, default Zomboid), zomboid_dir ('' = find it)."""
