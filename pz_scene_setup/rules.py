@@ -5,17 +5,70 @@ edges. build_fence makes one object from the runs: flat panels along each run (n
 every end, corner and gate side plus every N tiles from each run's start, as in-game (chain-link: every 2). Fences whose
 panels carry their own posts (the military razor-wire fence) get no extra poles.
 """
+import json
 import math
+import os
 
 import bpy
 from mathutils import Matrix, Vector
 
 from . import convert, service, sprites
 
-FENCES = {   # key: label, flat panel sprite, pole sprite (None: posts are part of the panel), pole every N tiles
-    "CHAIN": ("Chain-link", "fencing_01_56", "fencing_01_61", 2),
-    "RAZOR": ("Military razor wire", "fencing_01_89", None, 0),
+# A fence type: label, the panel pattern along X (east-west runs) and along Y (north-south runs) as "sprite:side" tokens
+# (side n or w = which edge of the sprite's tile is flattened; leave it out to guess), repeated tile by tile by world
+# position, and an optional pole sprite every N tiles (plus ends, corners and gate sides).
+FENCES = {
+    "CHAIN": {"label": "Chain-link", "x": ["fencing_01_56:n"], "y": ["fencing_01_56:n"],
+              "pole": "fencing_01_61", "every": 2},
+    "RAZOR": {"label": "Military razor wire", "x": ["fencing_01_88:n", "fencing_01_89:n"],
+              "y": ["fencing_01_90:w", "fencing_01_91:w"], "pole": None, "every": 0},   # posts are in the panels
 }
+CUSTOM_FILE = "fence_types.json"
+
+
+def _custom_path():
+    return os.path.join(service.lib().root, CUSTOM_FILE)
+
+
+def custom_types():
+    try:
+        return json.load(open(_custom_path(), encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def fence_types():
+    out = dict(FENCES)
+    out.update(custom_types())
+    return out
+
+
+def save_custom(key, data):
+    d = custom_types()
+    d[key] = data
+    with open(_custom_path() + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(d, f, indent=1)
+    os.replace(_custom_path() + ".tmp", _custom_path())
+
+
+def remove_custom(key):
+    d = custom_types()
+    if d.pop(key, None) is not None:
+        with open(_custom_path(), "w", encoding="utf-8") as f:
+            json.dump(d, f, indent=1)
+
+
+def describe(t):
+    pole = f"pole every {t['every']} tiles" if t.get("pole") and t.get("every") else (
+        "poles at ends and corners" if t.get("pole") else "no extra poles")
+    return f"{len(t['x'])}-tile pattern, {pole}"
+
+
+def _panel_material(C, token):
+    sprite, _, side = token.partition(":")
+    flat, side = sprites.wall(C.index.image(sprite), side or None)
+    path = convert.save_png(sprites.crop_columns(flat, body=True), f"{C.tex_dir}/{sprite}_{side}_panel.png")
+    return convert.material(path)
 
 
 def safe_collection(context):
@@ -33,12 +86,13 @@ def safe_collection(context):
 
 def build_fence(segments, kind, coll, name=None):
     """segments: [(a, b, gate)] with a, b world points on the ground. Returns (object, panels, poles)."""
-    label, panel_sprite, pole_sprite, every = FENCES[kind]
+    t = fence_types()[kind]
+    label, pole_sprite, every = t["label"], t.get("pole"), int(t.get("every") or 0)
     C = service.ctx()
-    flat, _ = sprites.wall(C.index.image(panel_sprite))
-    mat = convert.material(convert.save_png(sprites.crop_columns(flat), f"{C.tex_dir}/{panel_sprite}_wall.png"))
+    tokens = list(dict.fromkeys(t["x"] + t["y"]))
+    mats = [_panel_material(C, k) for k in tokens]
     origin = Vector(segments[0][0])
-    verts, faces, uvs, poles = [], [], [], {}
+    verts, faces, uvs, face_mat, poles = [], [], [], [], {}
     h = sprites.WALL_M
     for a, b, gate in segments:
         a, b = Vector(a) - origin, Vector(b) - origin
@@ -54,11 +108,20 @@ def build_fence(segments, kind, coll, name=None):
                 poles[(round(q.x, 3), round(q.y, 3))] = q
         if gate:
             continue
-        n = len(verts)
-        verts += [(a.x, a.y, 0), (b.x, b.y, 0), (b.x, b.y, h), (a.x, a.y, h)]
-        faces.append((n, n + 1, n + 2, n + 3))
-        uvs += [(0, 0), (length, 0), (length, 1), (0, 1)]
-    me = convert._mesh(name or f"Fence_{label.replace(' ', '')}", verts, faces, uvs, [mat])
+        along_x = abs(b.x - a.x) >= abs(b.y - a.y)
+        pattern = t["x"] if along_x else t["y"]
+        lo, hi = (a, b) if (a.x, a.y) <= (b.x, b.y) else (b, a)     # panels always read west->east / south->north
+        n_tiles = max(1, int(round(length)))
+        for i in range(n_tiles):                                     # one panel per tile, pattern by world position
+            p0, p1 = lo.lerp(hi, i / n_tiles), lo.lerp(hi, (i + 1) / n_tiles)
+            world = (origin.x + p0.x) if along_x else (origin.y + p0.y)
+            tok = pattern[int(math.floor(world + 0.5)) % len(pattern)]
+            k = len(verts)
+            verts += [(p0.x, p0.y, 0), (p1.x, p1.y, 0), (p1.x, p1.y, h), (p0.x, p0.y, h)]
+            faces.append((k, k + 1, k + 2, k + 3))
+            uvs += [(0, 0), (1, 0), (1, 1), (0, 1)]
+            face_mat.append(tokens.index(tok))
+    me = convert._mesh(name or f"Fence_{label.replace(' ', '')}", verts, faces, uvs, mats, face_mat=face_mat)
     ob = bpy.data.objects.new(me.name, me)
     coll.objects.link(ob)
     ob.location = origin

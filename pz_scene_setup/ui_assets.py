@@ -231,6 +231,8 @@ undoes a run, Enter or right-click finishes, Esc cancels. The fence is one objec
         if context.area is None or context.area.type != 'VIEW_3D':
             self.report({'ERROR'}, "Use it from the 3D view's sidebar"); return {'CANCELLED'}
         self.kind = context.window_manager.pzss_fence_kind
+        if self.kind not in rules.fence_types():
+            self.report({'ERROR'}, "Pick a fence type first"); return {'CANCELLED'}
         self.z = context.scene.cursor.location.z
         self.points, self.gates, self.hover = [], [], None
         self._handle = bpy.types.SpaceView3D.draw_handler_add(self._draw, (), 'WINDOW', 'POST_VIEW')
@@ -250,7 +252,7 @@ undoes a run, Enter or right-click finishes, Esc cancels. The fence is one objec
         if self.points and self.hover is not None:
             cur = f"  |  this run: {int((_axis_end(self.points[-1], self.hover) - self.points[-1]).length)} tiles"
         step = "Click the start point" if not self.points else "Click the end (Shift = gate)"
-        context.area.header_text_set(f"Draw {rules.FENCES[self.kind][0]} fence: {step}  |  Backspace: undo run  |  "
+        context.area.header_text_set(f"Draw {rules.fence_types()[self.kind]["label"]} fence: {step}  |  Backspace: undo run  |  "
                                      f"Enter / right-click: finish  |  Esc: cancel  |  {len(runs)} run(s), {tiles} tiles{cur}")
 
     def _draw(self):
@@ -352,9 +354,84 @@ undoes a run, Enter or right-click finishes, Esc cancels. The fence is one objec
             for o in context.selected_objects:
                 o.select_set(False)
             ob.select_set(True); context.view_layer.objects.active = ob
-            _status(f"{ob.name}: {len(segs)} run(s), {panels} panel run(s), {poles} pole(s). Delete it to remove it all")
+            _status(f"{ob.name}: {len(segs)} run(s), {panels} panel(s), {poles} pole(s). Delete it to remove it all")
             return {'FINISHED'}
         return {'RUNNING_MODAL'}
+
+
+_FENCE_ITEMS = []
+
+
+def _fence_items(self, context):
+    try:
+        types = rules.fence_types()
+    except Exception:
+        types = dict(rules.FENCES)
+    _FENCE_ITEMS[:] = [(k, t["label"], rules.describe(t)) for k, t in types.items()]
+    return _FENCE_ITEMS
+
+
+def _picked_sprites(context):
+    """Sprites to start a new fence type from: selected pieces in the scene (active first), else the search pick."""
+    objs = [context.active_object] + [o for o in context.selected_objects if o != context.active_object]
+    out = [o["pz_sprite"] for o in objs if o and o.get("pz_sprite") and not str(o["pz_sprite"]).startswith("vehicle:")]
+    if not out and _selected(context):
+        out = [_selected(context)]
+    return list(dict.fromkeys(out))
+
+
+class PZSS_OT_fence_type_add(bpy.types.Operator):
+    """Add your own fence or wall type to the Draw fence tool from library pieces (select them in the scene, or pick
+one in the search). Saved in the library folder, so every project has it"""
+    bl_idname = "pzss.fence_type_add"
+    bl_label = "New fence type"
+    name: bpy.props.StringProperty(name="Name", default="My fence")
+    along_x: bpy.props.StringProperty(name="Panels along X",
+                                      description="Sprite names repeated tile by tile on east-west runs, comma separated; "
+                                                  "add :n or :w to choose the sprite's north or west edge")
+    along_y: bpy.props.StringProperty(name="Panels along Y", description="Same for north-south runs (empty = as X)")
+    pole: bpy.props.StringProperty(name="Pole", description="Pole sprite at ends, corners and gate sides (empty = none)")
+    every: bpy.props.IntProperty(name="Pole every (tiles)", default=0, min=0, max=20, description="0 = only ends and corners")
+
+    def invoke(self, context, event):
+        picked = _picked_sprites(context)
+        if picked:
+            self.along_x = ", ".join(picked)
+        return context.window_manager.invoke_props_dialog(self, width=460)
+
+    def execute(self, context):
+        C = service.ctx()
+        def toks(text):
+            return [t.strip() for t in text.split(",") if t.strip()]
+        x, y = toks(self.along_x), toks(self.along_y)
+        y = y or x
+        bad = [t for t in x + y + toks(self.pole) if t.partition(":")[0] not in C.index.sprites]
+        if not x or bad:
+            self.report({'ERROR'}, f"Unknown sprite(s): {', '.join(bad)}" if bad else "Give at least one panel sprite")
+            return {'CANCELLED'}
+        key = "U_" + "".join(ch if ch.isalnum() else "_" for ch in self.name)[:40]
+        rules.save_custom(key, {"label": self.name, "x": x, "y": y, "pole": self.pole.strip() or None,
+                                "every": self.every})
+        context.window_manager.pzss_fence_kind = key
+        _status(f"Fence type '{self.name}' added")
+        return {'FINISHED'}
+
+
+class PZSS_OT_fence_type_remove(bpy.types.Operator):
+    """Remove the chosen fence type (only your own types; the built-in ones stay)"""
+    bl_idname = "pzss.fence_type_remove"
+    bl_label = "Remove fence type"
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_confirm(self, event)
+
+    def execute(self, context):
+        k = context.window_manager.pzss_fence_kind
+        if k in rules.FENCES:
+            self.report({'ERROR'}, "Built-in types can't be removed"); return {'CANCELLED'}
+        rules.remove_custom(k)
+        context.window_manager.pzss_fence_kind = "CHAIN"
+        return {'FINISHED'}
 
 
 class PZSS_OT_merge(bpy.types.Operator):
@@ -439,7 +516,10 @@ class PZSS_PT_rules(bpy.types.Panel):
         lay.prop(wm, "pzss_tile_snap", text="Snap to tiles (1 m, 90 degree turns)", icon='SNAP_GRID')
         box = lay.box()
         box.label(text="Fence", icon='MOD_LATTICE')
-        box.prop(wm, "pzss_fence_kind", text="")
+        row = box.row(align=True)
+        row.prop(wm, "pzss_fence_kind", text="")
+        row.operator("pzss.fence_type_add", text="", icon='ADD')
+        row.operator("pzss.fence_type_remove", text="", icon='REMOVE')
         box.operator("pzss.fence_draw", icon='GREASEPENCIL')
         col = box.column(align=True)
         col.label(text="Click start, click end of each run")
@@ -448,7 +528,7 @@ class PZSS_PT_rules(bpy.types.Panel):
 
 
 CLASSES = (PZSS_AssetHit, PZSS_UL_assets, PZSS_OT_asset, PZSS_OT_vehicle, PZSS_OT_starter, PZSS_OT_library_refresh,
-           PZSS_OT_fence_draw, PZSS_OT_merge, PZSS_PT_assets, PZSS_PT_rules)
+           PZSS_OT_fence_draw, PZSS_OT_fence_type_add, PZSS_OT_fence_type_remove, PZSS_OT_merge, PZSS_PT_assets, PZSS_PT_rules)
 WM_PROPS = ("pzss_assets", "pzss_asset_index", "pzss_asset_search", "pzss_asset_status", "pzss_vehicle",
             "pzss_vehicle_skin", "pzss_fence_kind", "pzss_tile_snap")
 
@@ -464,8 +544,7 @@ def register():
     wm.pzss_asset_status = bpy.props.StringProperty()
     wm.pzss_vehicle = bpy.props.EnumProperty(name="Vehicle", items=_veh_items)
     wm.pzss_vehicle_skin = bpy.props.EnumProperty(name="Skin", items=_skin_items)
-    wm.pzss_fence_kind = bpy.props.EnumProperty(name="Fence", items=[(k, v[0], f"{v[1]}, " + (f"pole every {v[3]} tiles" if v[2] else "posts built into each panel"))
-                                                                     for k, v in rules.FENCES.items()])
+    wm.pzss_fence_kind = bpy.props.EnumProperty(name="Fence", items=_fence_items)
     wm.pzss_tile_snap = bpy.props.BoolProperty(name="Snap to tiles", default=False, update=_snap_changed)
     _PREVIEWS["main"] = bpy.utils.previews.new()
 

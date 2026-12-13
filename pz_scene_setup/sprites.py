@@ -204,10 +204,13 @@ def wall(full, side=None, scale=2):
     return _sample(full, sx, sy), side
 
 
-def crop_columns(img, min_fill=0.03):
-    """Cut empty edge columns (under 3% of a column more than half opaque) so panels repeated every metre meet."""
+def crop_columns(img, min_fill=0.03, body=False):
+    """Cut empty edge columns (under 3% of a column more than half opaque) so panels repeated every metre meet.
+    body: judge only the middle 70% of the height, so a razor coil on top or a post's foot below that sticks out past
+    the panel doesn't count."""
     h = img.shape[0]
-    cols = np.nonzero((img[:, :, 3] > 127).sum(axis=0) > min_fill * h)[0]
+    part = img[int(h * 0.15):int(h * 0.85)] if body else img
+    cols = np.nonzero((part[:, :, 3] > 127).sum(axis=0) > min_fill * part.shape[0])[0]
     return img if not len(cols) else np.ascontiguousarray(img[:, cols[0]:cols[-1] + 1])
 
 

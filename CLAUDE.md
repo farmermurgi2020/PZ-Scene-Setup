@@ -17,7 +17,9 @@ details, server names, local paths, or images of players' characters in it.
   ASCII FBX reader; mod scripts may write `0.35f`), `convert` (sprite/vehicle -> object), `library` (asset .blend per
   piece + index.json + catalogs; registered as "PZ Assets", APPEND_REUSE), `service` (shared state; `piece()` adds to
   the library first = auto-grow), `rules` (`build_fence(segments, kind, coll)` -> ONE object, pole mesh merged in; drawn with the modal
-  `pzss.fence_draw` on grid lines; razor wire = fencing_01_89, posts in the panel, no poles; `safe_collection` = never a CH_/FENCE_
+  `pzss.fence_draw` on grid lines; fence types = panel patterns per direction ("sprite:side" tokens, picked by world tile parity,
+  panels read west->east / south->north), razor = 88n,89n / 90w,91w (two-tile section, no poles); custom types in
+  `<library>/fence_types.json`; panels cropped with `crop_columns(body=True)` (coil/foot ignored); `safe_collection` = never a CH_/FENCE_
   collection, else "PZ Set"; tile snap), `shapes` (same piece = same shape after move + quarter turns and mean texture
   colour within 0.08; library aliases {"alias","turn","move"}; `piece(exact=True)` places an alias as the game does),
   `starter` (~177 pieces), `ui_assets` (panels). Headless test: point the `library_dir` pref at a scratch folder and

@@ -68,8 +68,12 @@ Vegetation, Floors, Vehicles, ...). Drag pieces from there into any scene.
   the tile grid and click the end of each run; the run and the tiles it borders are highlighted while you move. Runs
   follow the grid lines, as the game's fences stand on tile edges. Shift+click makes a run a gate (no panel),
   Backspace undoes the last run, Enter or right-click finishes, Esc cancels. Chain-link gets the game's pole at the
-  ends, corners and gate sides and every 2 tiles; the military razor-wire fence has its posts built into each panel.
-  Each fence is one object: delete it to remove it all.
+  ends, corners and gate sides and every 2 tiles; the military razor-wire fence repeats the game's two-tile section
+  (posts in the panels, a continuous coil on top). Each fence is one object: delete it to remove it all.
+- **Your own fence and wall types:** select pieces in the scene (or pick one in the search) and press **+** next to
+  the fence type. Give the panels along X and Y (sprite names, repeated tile by tile; add `:n` or `:w` to choose the
+  sprite's north or west edge) and an optional pole sprite. Types are saved in the library folder, so every project
+  has them; **-** removes one.
 - **Snap to tiles:** moving snaps to whole metres (1 tile = 1 m) and turning to 90 degrees.
 
 ### Dedicated servers (SFTP)
