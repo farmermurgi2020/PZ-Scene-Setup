@@ -2,7 +2,8 @@
 
 Each piece is one mesh object saved as an asset in its own small .blend (textures packed inside), in a catalog.
 index.json lists what's in it (key -> file, catalog, how it was built), so nothing is converted twice and the
-library grows by itself: anything placed in a scene that isn't in it yet is added.
+library grows by itself: anything placed in a scene that isn't in it yet is added. A sprite that is the same piece as
+one already saved (same shape and colour, only turned or raised) is stored as an alias: {"alias": key, "turn", "move"}.
 """
 import json
 import os
@@ -11,6 +12,7 @@ import uuid
 import bpy
 
 LIB_NAME = "PZ Assets"
+FORMAT = 2              # 2: vehicles from binary FBX files at the right scale (older vehicle entries are rebuilt)
 _NS = uuid.UUID("6d1f3c2e-5b8a-4c7e-9f00-5a5a5a5a0001")
 CATALOGS = ["Fences & walls", "Military", "Street", "Furniture", "Vegetation", "Floors", "Vehicles", "Signs",
             "Buildings", "Industry", "Other", "My conversions"]
@@ -61,7 +63,7 @@ class Library:
             open(path, "w", encoding="utf-8").write(text)
 
     def register(self):
-        """Make the folder a Blender asset library named PZ Assets (once); drag-and-drop appends (reusing data)."""
+        """Make the folder a Blender asset library named PZ Assets (once); drag-and-drop appends (editable pieces)."""
         libs = bpy.context.preferences.filepaths.asset_libraries
         norm = os.path.normcase(os.path.normpath(self.root))
         lib = next((l for l in libs if os.path.normcase(os.path.normpath(bpy.path.abspath(l.path))) == norm), None)
@@ -72,18 +74,55 @@ class Library:
                 lib = libs[-1]
             lib.path = self.root
         lib.name = LIB_NAME
-        lib.import_method = 'APPEND_REUSE'
+        for method in ('APPEND_REUSE', 'APPEND'):      # per-library choices in 5.2: LINK, APPEND, PACK
+            try:
+                lib.import_method = method
+                break
+            except (TypeError, ValueError):
+                continue
         bpy.ops.wm.save_userpref()
         return lib
 
+    def resolve(self, key):
+        """(saved key, turn, move) for a key or an alias."""
+        e = self.index.get(key) or {}
+        if "alias" in e:
+            return e["alias"], e.get("turn", 0.0), e.get("move", [0.0, 0.0, 0.0])
+        return key, 0.0, [0.0, 0.0, 0.0]
+
     def has(self, key):
-        e = self.index.get(key)
-        return bool(e) and os.path.isfile(os.path.join(self.root, e["file"]))
+        e = self.index.get(self.resolve(key)[0])
+        if not e or "file" not in e or not os.path.isfile(os.path.join(self.root, e["file"])):
+            return False
+        return not (e.get("kind") == "vehicle" and e.get("v", 1) < FORMAT)
 
     def file_of(self, key):
-        return os.path.join(self.root, self.index[key]["file"])
+        return os.path.join(self.root, self.index[self.resolve(key)[0]]["file"])
 
-    def save(self, key, obj, catalog, kind, preview_png=None, tags=()):
+    def saved(self):
+        """Keys of the pieces saved as files (not aliases)."""
+        return [k for k, e in self.index.items() if "file" in e]
+
+    def add_alias(self, key, target, turn, move):
+        self.index[key] = {"alias": target, "turn": turn, "move": move}
+        self.write_index()
+
+    def remove_file(self, key):
+        e = self.index.get(key) or {}
+        if "file" in e:
+            p = os.path.join(self.root, e["file"])
+            if os.path.isfile(p):
+                os.remove(p)
+            if os.path.isfile(p + "1"):
+                os.remove(p + "1")
+
+    def write_index(self):
+        tmp = self.index_path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(self.index, f, indent=1)
+        os.replace(tmp, self.index_path)
+
+    def save(self, key, obj, catalog, kind, preview_png=None, tags=(), shape=None):
         """Write obj (with its mesh, materials and packed images) as an asset .blend; obj stays in this file."""
         safe = "".join(ch if ch.isalnum() or ch in "_-." else "_" for ch in key)
         rel = os.path.join("assets", catalog.replace(" & ", "_").replace(" ", "_"), safe + ".blend")
@@ -115,8 +154,10 @@ class Library:
             except Exception:
                 pass
         obj.asset_clear()
-        self.index[key] = {"file": rel, "catalog": catalog, "kind": kind}
-        json.dump(self.index, open(self.index_path, "w", encoding="utf-8"), indent=1)
+        self.index[key] = {"file": rel, "catalog": catalog, "kind": kind, "v": FORMAT}
+        if shape:
+            self.index[key]["shape"] = shape
+        self.write_index()
         return path
 
     def load(self, key, coll):

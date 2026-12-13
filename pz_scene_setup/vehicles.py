@@ -11,6 +11,7 @@ import os
 import re
 
 import bpy
+from mathutils import Matrix
 
 M_PER_UNIT = 5.3 / 2.1868          # pickup: extents z 2.1868 vehicle units = 5.3 m on our 1 tile = 1 m sets
 MESH_UNIT = 0.008
@@ -158,11 +159,19 @@ def load_fbx_ascii(path, name, coll, uv_layer=0):
     if text[:18] == "Kaydara FBX Binary":
         before = set(bpy.data.objects)
         bpy.ops.import_scene.fbx(filepath=path)
-        new = [o for o in bpy.data.objects if o not in before and o.type == "MESH"]
+        added = [o for o in bpy.data.objects if o not in before]
+        new = [o for o in added if o.type == "MESH"]
+        # keep the raw mesh, as the text-FBX reader does: Blender's importer adds its own unit scale (0.0254 for these
+        # files) and parent nodes, which would shrink the body next to the wheels
         for o in new:
+            o.parent = None
+            o.matrix_world = Matrix.Identity(4)
             for c in list(o.users_collection):
                 c.objects.unlink(o)
             coll.objects.link(o)
+        for o in added:
+            if o not in new:
+                bpy.data.objects.remove(o, do_unlink=True)
         return new
     objs = []
     for gi, part in enumerate(text.split("\tGeometry: ")[1:]):

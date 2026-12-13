@@ -1,4 +1,4 @@
-"""Assembly rules: game placement rules applied for you (fence poles, Hesco stacking, tile snapping).
+"""Assembly rules: game placement rules applied for you (fence runs with poles, tile snapping).
 
 Fence run: a "fence line" is a mesh of edges you draw (extrude with E, snap to the 1 m grid). Build fence turns it
 into panels along every edge, a pole every N tiles from each run's start as in-game (chain-link: every 2), plus poles at
@@ -15,9 +15,20 @@ FENCES = {   # key: label, flat panel sprite, pole sprite, pole every N tiles
     "CHAIN": ("Chain-link", "fencing_01_56", "fencing_01_61", 2),
     "RAZOR": ("Razor wire", "fencing_01_89", "fencing_01_61", 2),
 }
-HESCO = {"fencing_01_96": "fencing_01_97", "fencing_01_98": "fencing_01_99",
-         "fencing_01_100": "fencing_01_101", "fencing_01_102": "fencing_01_103"}
 GATE_ATTR = "pz_gate"
+
+
+def safe_collection(context):
+    """Where new pieces go: the active collection, unless it belongs to a character (or holds one) or is a built fence's
+    own collection; then a "PZ Set" collection in the scene."""
+    c = context.collection
+    if c is None or c.name.startswith(("CH_", "FENCE_")) or any(o.type == 'ARMATURE' for o in c.all_objects):
+        c = bpy.data.collections.get("PZ Set")
+        if c is None:
+            c = bpy.data.collections.new("PZ Set")
+        if c not in context.scene.collection.children_recursive:
+            context.scene.collection.children.link(c)
+    return c
 
 
 def new_line(context, kind):
@@ -29,7 +40,7 @@ def new_line(context, kind):
     ob.location = context.scene.cursor.location
     ob.display_type = 'WIRE'
     ob.hide_render = True
-    context.collection.objects.link(ob)
+    safe_collection(context).objects.link(ob)
     return ob
 
 
@@ -56,6 +67,10 @@ def build_fence(line):
     me, mw = line.data, line.matrix_world
     gate = me.attributes.get(GATE_ATTR)
     pts = [mw @ v.co for v in me.vertices]
+    if pts:                                                # a fence stands on the ground: flatten the drawn line
+        ground = min(p.z for p in pts)
+        for p in pts:
+            p.z = ground
     # panel texture: the flattened, cropped fence sprite (1 m wide, repeated along each edge)
     flat, _ = sprites.wall(C.index.image(panel_sprite))
     mat = convert.material(convert.save_png(sprites.crop_columns(flat), f"{C.tex_dir}/{panel_sprite}_wall.png"))
@@ -94,19 +109,6 @@ def build_fence(line):
             ob.location = (x - c.x, y - c.y, z)
     line.hide_set(True)
     return coll, len(faces), len(poles)
-
-
-def stack_hesco(objs, coll):
-    """Put the game's stacked Hesco block on each selected ground block (same spot and turn)."""
-    done = 0
-    for o in objs:
-        top = HESCO.get(o.get("pz_sprite", ""))
-        if not top:
-            continue
-        new = service.piece(top, coll)
-        new.matrix_world = o.matrix_world.copy()
-        done += 1
-    return done
 
 
 def set_tile_snap(scene, on):

@@ -19,7 +19,7 @@ def _status(msg):
 
 
 def _target_coll(context):
-    return context.collection or context.scene.collection
+    return rules.safe_collection(context)
 
 
 # ---------------------------------------------------------------- search
@@ -178,7 +178,7 @@ class PZSS_OT_starter(bpy.types.Operator):
         if _QUEUE["items"]:
             self.report({'WARNING'}, "The starter pack is already being built"); return {'CANCELLED'}
         C = service.ctx(log=_status)
-        _QUEUE.update(items=starter.items(C, service.vehicle_list()), done=0, added=0, failed=[])
+        _QUEUE.update(items=starter.items(C, service.vehicle_list(), service.shape_of), done=0, added=0, failed=[])
         _status(f"Starter pack: {len(_QUEUE['items'])} pieces queued")
         bpy.app.timers.register(_tick, first_interval=0.1)
         return {'FINISHED'}
@@ -240,15 +240,20 @@ gate (no panel). Build: panels, a pole every 2 tiles as in-game, poles at corner
         return {'FINISHED'}
 
 
-class PZSS_OT_hesco(bpy.types.Operator):
-    """Put the game's stacked Hesco block on each selected ground block"""
-    bl_idname = "pzss.hesco"
-    bl_label = "Stack Hesco"
-    bl_options = {'REGISTER', 'UNDO'}
+class PZSS_OT_merge(bpy.types.Operator):
+    """Merge library pieces that are the same piece (same shape and colour, only turned, shifted or raised) into one
+each; the extra files are deleted and their names point to the kept piece"""
+    bl_idname = "pzss.merge"
+    bl_label = "Merge duplicates"
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_confirm(self, event, title="Merge duplicate pieces in the library?",
+                                                     message="Extra copies are deleted from the library folder",
+                                                     confirm_text="Merge")
 
     def execute(self, context):
-        n = rules.stack_hesco(list(context.selected_objects), _target_coll(context))
-        _status(f"{n} Hesco block(s) stacked" if n else "Select Hesco ground blocks (fencing_01_96/98/100/102) first")
+        groups, merged = service.merge_duplicates()
+        _status(f"Merged {merged} duplicate piece(s) into {groups}" if merged else "No duplicates in the library")
         return {'FINISHED'}
 
 
@@ -273,11 +278,13 @@ class PZSS_PT_assets(bpy.types.Panel):
         col.label(text="Drag pieces from the Asset Browser > PZ Assets", icon='ASSET_MANAGER')
         row = col.row(align=True)
         row.operator("pzss.starter", icon='PACKAGE')
+        row.operator("pzss.merge", text="", icon='AUTOMERGE_ON')
         row.operator("pzss.library_refresh", text="", icon='FILE_REFRESH')
         if wm.pzss_asset_status:
             lay.box().label(text=wm.pzss_asset_status, icon='INFO')
         box = lay.box()
-        box.label(text="Find a game or mod sprite", icon='VIEWZOOM')
+        box.label(text="Any game or mod piece by name", icon='VIEWZOOM')
+        box.label(text="(searches the game files, not the scene)")
         box.prop(wm, "pzss_asset_search", text="", icon='VIEWZOOM')
         if len(wm.pzss_assets):
             box.template_list("PZSS_UL_assets", "", wm, "pzss_assets", wm, "pzss_asset_index", rows=6)
@@ -314,18 +321,22 @@ class PZSS_PT_rules(bpy.types.Panel):
         wm, lay = context.window_manager, self.layout
         lay.prop(wm, "pzss_tile_snap", text="Snap to tiles (1 m, 90 degree turns)", icon='SNAP_GRID')
         box = lay.box()
-        box.label(text="Fence run", icon='MOD_LATTICE')
+        box.label(text="Fence run: draw a path, get a fence", icon='MOD_LATTICE')
         box.prop(wm, "pzss_fence_kind", text="")
         row = box.row(align=True)
         row.operator("pzss.fence", text="New line", icon='ADD').action = "NEW"
         row.operator("pzss.fence", text="Gate", icon='UNLINKED').action = "GATE"
         row.operator("pzss.fence", text="Build", icon='CHECKMARK').action = "BUILD"
-        box.label(text="Draw: Tab, E to extrude, Ctrl = whole tiles")
-        lay.operator("pzss.hesco", icon='SORT_DESC')
+        col = box.column(align=True)
+        col.label(text="1. New line at the 3D cursor")
+        col.label(text="2. Tab, select the end point, E then X or Y")
+        col.label(text="    (hold Ctrl for whole tiles); repeat")
+        col.label(text="3. Gate: select edges, press Gate")
+        col.label(text="4. Build (again after any change)")
 
 
 CLASSES = (PZSS_AssetHit, PZSS_UL_assets, PZSS_OT_asset, PZSS_OT_vehicle, PZSS_OT_starter, PZSS_OT_library_refresh,
-           PZSS_OT_fence, PZSS_OT_hesco, PZSS_PT_assets, PZSS_PT_rules)
+           PZSS_OT_fence, PZSS_OT_merge, PZSS_PT_assets, PZSS_PT_rules)
 WM_PROPS = ("pzss_assets", "pzss_asset_index", "pzss_asset_search", "pzss_asset_status", "pzss_vehicle",
             "pzss_vehicle_skin", "pzss_fence_kind", "pzss_tile_snap")
 

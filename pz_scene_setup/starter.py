@@ -1,10 +1,11 @@
-"""The starter pack (~200 pieces): resolved against the installed game and mods, so missing names are skipped.
+"""The starter pack: resolved against the installed game and mods, so missing names are skipped.
 
-For Viewpoint families one sprite per distinct 3D model is taken (the other sprites are the same model turned).
+For Viewpoint families one sprite per distinct piece is taken: sprites that are the same shape and colour (only turned,
+shifted or raised) count once, and the one standing lowest is used.
 """
 import re
 
-from . import viewpoint
+from . import shapes, viewpoint
 
 PLAN = [   # catalog, how, what, how many
     ("Fences & walls", "models", "fencing_01_", 30),
@@ -33,7 +34,7 @@ def _num(name):
     return int(m.group(1)) if m else 0
 
 
-def items(ctx, vehicles):
+def items(ctx, vehicles, shape_of=None):
     """[(key, catalog)] in build order."""
     out, seen = [], set()
 
@@ -45,11 +46,16 @@ def items(ctx, vehicles):
     names = sorted(ctx.index.names())
     for cat, how, what, n in PLAN:
         if how == "models":
-            models = set()
+            groups = []                    # [shape info, sprite]
             for s in sorted((s for s in binds if s.startswith(what)), key=_num):
-                if binds[s][0] not in models and len(models) < n:
-                    models.add(binds[s][0])
-                    add(s, cat)
+                inf = shape_of(s) if shape_of else None
+                g = next((g for g in groups if inf and g[0] and shapes.same(g[0], inf)), None)
+                if g is None:
+                    groups.append([inf, s])
+                elif inf[4] < g[0][4] - 0.01:          # keep the one standing lowest
+                    g[:] = [inf, s]
+            for _, s in groups[:n]:
+                add(s, cat)
         elif how == "sprites":
             for s in what:
                 if s in ctx.index.sprites:

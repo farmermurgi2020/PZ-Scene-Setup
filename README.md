@@ -8,8 +8,8 @@ skin, hair and beard with their colours, and every worn item with its texture, t
 the add-on reads the save's or server's mod list and loads models and textures in the game's own order.
 
 It also keeps a **PZ asset library** of game and mod pieces (props, fences, floors, vehicles) in Blender's own Asset
-Browser, and has **assembly rules** that put pieces together the way the game does (a fence pole every 2 tiles, stacked
-Hesco blocks, snapping to whole tiles).
+Browser, and has **assembly rules** that put pieces together the way the game does (fence runs with a pole every 2
+tiles, snapping to whole tiles).
 
 **Planned:** importing an area picked in-game as a full 3D scene.
 
@@ -47,7 +47,13 @@ The library is one shared folder (default `Documents/PZ Scene Setup/library`, se
 lists as **PZ Assets** in its Asset Browser, sorted into catalogs (Fences & walls, Military, Street, Furniture,
 Vegetation, Floors, Vehicles, ...). Drag pieces from there into any scene.
 
-- **Build starter pack** fills it with about 180 pieces in a few seconds to minutes (pieces already there are skipped).
+- **Build starter pack** fills it with about 175 pieces in a few seconds to minutes (pieces already there are skipped).
+- **One asset per piece:** the game often has several sprites of one piece, only turned, shifted or raised (a stacked
+  crate, the four facings of a Hesco block). They share one asset; turn and raise it yourself. Pieces that differ in
+  colour (a green and a tan crate) stay separate. **Merge duplicates** (the merge button next to the starter pack)
+  tidies a library built by an older version; it asks first, because it deletes the extra files.
+- New pieces go into the active collection, or into a **PZ Set** collection when the active one belongs to a
+  character or a built fence.
 - **Search** finds any tile sprite of the game or your subscribed mods by name; *Place* puts it at the 3D cursor,
   *Add* only saves it. **Vehicles**: load the list, pick a vehicle and skin, then place or add.
 - The library **grows by itself**: anything placed from the panel or used by an assembly rule that isn't in it yet is
@@ -58,11 +64,11 @@ Vegetation, Floors, Vehicles, ...). Drag pieces from there into any scene.
 
 ### Assembly rules
 
-- **Fences:** *New* adds a fence line at the 3D cursor; Tab into edit mode and extrude it with E (Ctrl snaps to whole
-  tiles). *Gate* marks the selected edges as an opening. *Build* puts up the panels and the game's own fence pole at
-  the ends, corners and gate sides and every 2 tiles along each run, as in-game. Edit the line and build again to
-  change it.
-- **Stack Hesco:** puts the game's upper Hesco block on each selected ground block.
+- **Fence run** (draw a path, get a fence): *New line* adds a short line at the 3D cursor. Tab into edit mode, select
+  the end point and extrude with E then X or Y (hold Ctrl for whole tiles); repeat for each run. *Gate* marks the
+  selected edges as an opening. *Build* puts up the panels and the game's own fence pole at the ends, corners and gate
+  sides and every 2 tiles along each run, as in-game. The line is laid flat on the ground. Edit the line and build
+  again to change it.
 - **Snap to tiles:** moving snaps to whole metres (1 tile = 1 m) and turning to 90 degrees.
 
 ### Dedicated servers (SFTP)
