@@ -237,8 +237,12 @@ def _cleanup(objs, keep):
             bpy.data.objects.remove(o, do_unlink=True)
 
 
-def build(resolved_path, offset=(0.0, 0.0, 0.0), scale=1.0, name=None):
-    """name: object/collection name to use instead of the character key (a second copy: "Mell_2")."""
+BEARD_FORWARD = 0.0061     # game units; the owner's own fix on the Long beard (2026-12-13): beards cut into the face
+
+
+def build(resolved_path, offset=(0.0, 0.0, 0.0), scale=1.0, name=None, beard_forward=BEARD_FORWARD):
+    """name: object/collection name to use instead of the character key (a second copy: "Mell_2").
+    beard_forward: the beard is moved this far forward (game units, before scale) so it sits on the face, not in it."""
     R = json.load(open(resolved_path, encoding="utf-8"))
     user = name or R["username"]
     colls_before = set(bpy.data.collections)      # only collections the importers add get cleaned up below
@@ -313,6 +317,8 @@ def build(resolved_path, offset=(0.0, 0.0, 0.0), scale=1.0, name=None):
             _bake_to_world(o, os.path.splitext(h["model"])[1].lower())
             _bind(o, rig, coll)
             o.name = f"{user}_{key}"
+            if key == "beard":
+                o.location.y += beard_forward       # rig space: +Y = the character's front
             o.data.materials.clear(); o.data.materials.append(_material(o.name, h.get("texture"), h.get("color")))
         _cleanup(new, set(meshes))
         report["parts"].append(f"{key} {h.get('shownUnderHat') or h['style']}")

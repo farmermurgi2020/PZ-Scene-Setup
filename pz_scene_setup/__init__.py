@@ -11,7 +11,7 @@ import traceback
 
 import bpy
 
-from . import builder, fetch, paths
+from . import builder, fetch, library, paths, ui_assets
 
 _SOURCES = []       # from fetch.sources()
 _SRC_ITEMS = []     # Blender needs dynamic enum items kept alive in Python
@@ -32,7 +32,7 @@ def workshop_dir():
 
 def cast_dir():
     p = bpy.path.abspath(_prefs().cast_dir)
-    return p or os.path.join(os.path.expanduser("~"), "Documents", "PZ Scene Setup", "cast")
+    return p or os.path.join(library.documents_dir(), "PZ Scene Setup", "cast")
 
 
 def _known_hosts():
@@ -181,6 +181,12 @@ class PZSS_Prefs(bpy.types.AddonPreferences):
     cast_dir: bpy.props.StringProperty(name="Cast folder", subtype='DIR_PATH', default="",
                                        description="Where fetched saves and look recipes go. "
                                                    "Empty = Documents/PZ Scene Setup/cast")
+    library_dir: bpy.props.StringProperty(name="Asset library folder", subtype='DIR_PATH', default="",
+                                          description="The shared PZ Assets library (all projects). "
+                                                      "Empty = Documents/PZ Scene Setup/library")
+    beard_forward: bpy.props.FloatProperty(name="Beard forward (cm)", default=1.1, min=-5.0, max=5.0, precision=2,
+                                           description="New beards are moved this far forward (cm on a 1.75 m character) "
+                                                       "so they sit on the face instead of cutting into it")
     profiles: bpy.props.CollectionProperty(type=PZSS_Profile)
     profile_index: bpy.props.IntProperty()
 
@@ -194,6 +200,10 @@ class PZSS_Prefs(bpy.types.AddonPreferences):
                   icon='CHECKMARK' if workshop_dir() else 'ERROR')
         col.prop(self, "cast_dir")
         col.label(text="In use: " + cast_dir())
+        col.prop(self, "library_dir")
+        col.label(text="In use: " + (bpy.path.abspath(self.library_dir) or
+                                     os.path.join(library.documents_dir(), "PZ Scene Setup", "library")))
+        col.prop(self, "beard_forward")
         if not builder.has_x_importer():
             col.label(text="Needs the 'DirectX X Format' importer: Get Extensions > search DirectX", icon='ERROR')
         box = lay.box()
@@ -430,7 +440,8 @@ def _build_all(res, plan):
         wm.pzss_status = f"Build: {name} ({i + 1}/{len(jobs)})"
         print(f"[PZ Scene Setup] Build: {name}" + (f" (replaces {keep['old']})" if keep else ""))
         off = (cur.x + len(built) * wm.pzss_spacing, cur.y, cur.z)
-        rep = builder.build(res["resolved"][key], offset=off, scale=wm.pzss_scale, name=name)
+        rep = builder.build(res["resolved"][key], offset=off, scale=wm.pzss_scale, name=name,
+                            beard_forward=_prefs().beard_forward / 180.0)     # cm at 1.8 scale -> game units
         rig = scene.objects.get(rep["rig"])
         if keep and rig:
             rig.rotation_mode = keep["mode"]
@@ -629,6 +640,7 @@ WM_PROPS = ("pzss_src_kind", "pzss_src_id", "pzss_chars", "pzss_folder", "pzss_s
 def register():
     for c in CLASSES:
         bpy.utils.register_class(c)
+    ui_assets.register()
     wm = bpy.types.WindowManager
     wm.pzss_src_kind = bpy.props.EnumProperty(name="Source", items=[
         ("SP", "Single-player save", "A save in your Zomboid/Saves folder"),
@@ -657,5 +669,6 @@ def unregister():
     for p in WM_PROPS:
         if hasattr(wm, p):
             delattr(wm, p)
+    ui_assets.unregister()
     for c in reversed(CLASSES):
         bpy.utils.unregister_class(c)

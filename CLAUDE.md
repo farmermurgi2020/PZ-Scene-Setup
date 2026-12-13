@@ -12,10 +12,15 @@ details, server names, local paths, or images of players' characters in it.
   Blender with `bpy.ops.extensions.package_install_files(filepath=<zip>, repo="user_default", enable_on_install=True)`.
 - Companion add-on: PZ Character Animation (sibling repo). Builder facts (T-pose reset, fbx/glb
   mirroring, static items on m_AttachBone, masks, decals, scale.x = -1): the `pz-video-cast` skill.
-- Planned: asset library, assembly rules (chain-link fence: a pole every 2 tiles), in-game area import (export mod is a
-  separate PZ mod project) + Convert to 3D (Viewpoint models mod covers 10,235 sprites, no roofs/doors/windows).
-- Open fix, bundle with step 2 (asset library): character keys can collide after cleaning (e.g. "Mell" / "Mell!" both
-  -> `Mell`, one look overwrites the other) and a player named `source` overwrites `source.json` (mod list lost).
-  Fix in `looks.char_key` / `player_rows`: number duplicates (`Mell_2`) and reserve `source`.
+- Step 2 (0.3.0): asset library + assembly rules. Modules: `sprites` (header-only .pack index, cached JSON;
+  floor/wall/box/crop numpy ports of the old pz_pack.py), `viewpoint` (Viewpoint 3D models), `vehicles` (script parser,
+  ASCII FBX reader; mod scripts may write `0.35f`), `convert` (sprite/vehicle -> object), `library` (asset .blend per
+  piece + index.json + catalogs; registered as "PZ Assets", APPEND_REUSE), `service` (shared state; `piece()` adds to
+  the library first = auto-grow), `rules` (fence lines with a `pz_gate` edge attribute, Hesco stacking, tile snap),
+  `starter` (~177 pieces), `ui_assets` (panels). Headless test: point the `library_dir` pref at a scratch folder and
+  stub `Library.register` (it saves user prefs). Starter pack: 177 pieces in 8 s, 29 MB.
+- Planned: in-game area import (export mod is a separate PZ mod project) + Convert to 3D (Viewpoint models mod covers
+  10,235 sprites, no roofs/doors/windows).
+- Character keys are de-duplicated (`Mell_2`) and `source`/`players`/`roles`/`looks_summary` are reserved (0.3.0).
 - Security review 2026-12-13: no vulnerabilities (password never stored/logged, TOFU host keys, read-only fixed
   downloads, player names cleaned before use as file names, item names only matched against existing files).

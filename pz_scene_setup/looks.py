@@ -224,7 +224,20 @@ def player_rows(db):
         rows += [(char_key(n), n, d, data) for n, d, data in con.execute(
             "select name, isDead, data from localPlayers order by id")]
     con.close()
-    return rows
+    # keys become file names: two names that clean to the same key get _2, _3 (in the fixed order above, so a
+    # character keeps its key between fetches), and the fetch's own file names are never used as a key
+    taken, out = set(RESERVED_KEYS), []
+    for key, name, dead, data in rows:
+        k, n = key, 1
+        while k.lower() in taken:
+            n += 1
+            k = f"{key}_{n}"
+        taken.add(k.lower())
+        out.append((k, name, dead, data))
+    return out
+
+
+RESERVED_KEYS = {"source", "players", "roles", "looks_summary"}
 
 
 def write_looks(db, out, only=()):
