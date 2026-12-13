@@ -1,0 +1,32 @@
+schema_version = "1.0.0"
+
+id = "pz_scene_setup"
+version = "0.1.0"
+name = "PZ Scene Setup"
+tagline = "Fetch players' characters and build Project Zomboid scenes"
+maintainer = "FMG"
+type = "add-on"
+website = "https://github.com/farmermurgi2020/PZ-Scene-Setup"
+tags = ["Import-Export", "Scene"]
+
+blender_version_min = "5.0.0"   # bundled cffi wheel is for Python 3.13 (tested on 5.2)
+license = ["SPDX:GPL-3.0-or-later"]
+
+# paramiko (SFTP) is bundled for Windows; the add-on reads local saves on any platform
+platforms = ["windows-x64"]
+wheels = [
+  "./wheels/bcrypt-5.1.0-cp39-abi3-win_amd64.whl",
+  "./wheels/cffi-2.1.1-cp313-cp313-win_amd64.whl",
+  "./wheels/cryptography-51.0.1-cp311-abi3-win_amd64.whl",
+  "./wheels/invoke-3.0.3-py3-none-any.whl",
+  "./wheels/paramiko-5.1.0-py3-none-any.whl",
+  "./wheels/pycparser-3.12-py3-none-any.whl",
+  "./wheels/pynacl-1.6.2-cp38-abi3-win_amd64.whl",
+]
+
+[permissions]
+files = "Read game, mod and save files; write fetched character data"
+network = "Download a server's character files over SFTP"
+
+[build]
+paths_exclude_pattern = ["__pycache__/", "/.git/", "*.zip"]
