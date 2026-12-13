@@ -239,6 +239,11 @@ def _fill_chars(res):
         it.use = False
 
 
+class PZSS_Target(bpy.types.PropertyGroup):
+    with_: bpy.props.EnumProperty(name="Replace with", items=lambda self, context: _target_items(self, context),
+                                  description="Keep this scene character, or replace it with a ticked character")
+
+
 class PZSS_Char(bpy.types.PropertyGroup):
     character: bpy.props.StringProperty()
     info: bpy.props.StringProperty()
@@ -335,73 +340,211 @@ class PZSS_OT_tick_all(bpy.types.Operator):
         return {'FINISHED'}
 
 
-def _remove_character(key):
-    coll = bpy.data.collections.get("CH_" + key)
-    if not coll:
-        return
-    for o in list(coll.objects):
+def _scene_rigs(scene):
+    return sorted((o for o in scene.objects if o.type == 'ARMATURE' and o.name.endswith("_Rig")),
+                  key=lambda o: o.name.lower())
+
+
+_TARGET_ITEMS = []
+
+
+def _target_items(self, context):
+    """Choices for one scene character: keep it, or a ticked character from the fetched source."""
+    wm = context.window_manager
+    _TARGET_ITEMS[:] = [("KEEP", "Keep", "Leave this character as it is")] + \
+        [(c.name, c.name, f"Replace with {c.character}") for c in wm.pzss_chars if c.use]
+    return _TARGET_ITEMS
+
+
+def _sync_targets(context):
+    """The Replace list = the characters in the scene (choices of characters still there are kept)."""
+    wm = context.window_manager
+    rigs = [r.name for r in _scene_rigs(context.scene)]
+    for i in reversed(range(len(wm.pzss_targets))):
+        if wm.pzss_targets[i].name not in rigs:
+            wm.pzss_targets.remove(i)
+    have = {t.name for t in wm.pzss_targets}
+    for r in rigs:
+        if r not in have:
+            wm.pzss_targets.add().name = r
+
+
+def _mode_changed(self, context):
+    if context.window_manager.pzss_build_mode == "REPLACE":
+        _sync_targets(context)
+
+
+def _free_name(scene, key):
+    """Key, or Key_2, Key_3... when a character with that name is already in the scene."""
+    name, n = key, 1
+    while scene.objects.get(name + "_Rig") or bpy.data.collections.get("CH_" + name):
+        n += 1
+        name = f"{key}_{n}"
+    return name
+
+
+def _delete_character(rig):
+    """Remove a character: its rig, everything parented to it, and its CH_ collection once empty."""
+    objs = [rig] + list(rig.children_recursive)
+    colls = {c for o in objs for c in o.users_collection if c.name.startswith("CH_")}
+    for o in objs:
         bpy.data.objects.remove(o, do_unlink=True)
-    bpy.data.collections.remove(coll)
+    for c in colls:
+        if not c.objects and not c.children:
+            bpy.data.collections.remove(c)
 
 
-def _build_all(res):
+def _parent_collections(coll):
+    found = [c for c in bpy.data.collections if coll.name in c.children]
+    return found + [s.collection for s in bpy.data.scenes if coll.name in s.collection.children]
+
+
+def _build_all(res, plan):
+    """plan: ("ADD", [keys]) -> new characters in a row at the 3D cursor;
+    ("REPLACE", [(scene rig name, key)]) -> each scene character is deleted and the new one takes its place, size,
+    collection and clip."""
     wm, scene = bpy.context.window_manager, bpy.context.scene
-    cur = scene.cursor.location
-    built, skipped, n_new = [], [], 0
-    keys = list(res["resolved"])
-    wm.progress_begin(0, len(keys))
-    for i, key in enumerate(keys):
-        old = scene.objects.get(key + "_Rig")
-        if old and not wm.pzss_replace:
-            skipped.append(key)
+    mode, jobs = plan
+    cur = scene.cursor.location.copy()
+    built, failed = [], []
+    wm.progress_begin(0, len(jobs))
+    for i, job in enumerate(jobs):
+        key = job if mode == "ADD" else job[1]
+        if key not in res["resolved"]:
+            failed.append(key)
             continue
-        place = (tuple(old.location), tuple(old.rotation_euler)) if old else None
+        old = scene.objects.get(job[0]) if mode == "REPLACE" else None
+        keep = None
         if old:
-            _remove_character(key)
-        wm.pzss_status = f"Build: {key} ({i + 1}/{len(keys)})"
-        print(f"[PZ Scene Setup] Build: {key}")
-        off = place[0] if place else (cur.x + n_new * wm.pzss_spacing, cur.y, cur.z)
-        builder.build(res["resolved"][key], offset=off, scale=wm.pzss_scale)
-        rig = scene.objects.get(key + "_Rig")
-        if place and rig:
-            rig.rotation_euler = place[1]
-        if not place:
-            n_new += 1
+            ad = old.animation_data
+            coll = next((c for c in old.users_collection if c.name.startswith("CH_")), None)
+            keep = {"loc": old.location.copy(), "rot": old.rotation_euler.copy(), "mode": old.rotation_mode,
+                    "scale": old.scale.copy(), "parent": old.parent,
+                    "action": ad.action if ad else None,
+                    "slot": getattr(ad, "action_slot", None) if ad else None,
+                    "colls": _parent_collections(coll) if coll else [], "old": old.name[:-4]}
+            if keep["action"]:
+                keep["action"].use_fake_user = True          # survives the delete below
+            _delete_character(old)
+        name = _free_name(scene, key)
+        wm.pzss_status = f"Build: {name} ({i + 1}/{len(jobs)})"
+        print(f"[PZ Scene Setup] Build: {name}" + (f" (replaces {keep['old']})" if keep else ""))
+        off = (cur.x + len(built) * wm.pzss_spacing, cur.y, cur.z)
+        rep = builder.build(res["resolved"][key], offset=off, scale=wm.pzss_scale, name=name)
+        rig = scene.objects.get(rep["rig"])
+        if keep and rig:
+            rig.rotation_mode = keep["mode"]
+            rig.location, rig.rotation_euler, rig.scale = keep["loc"], keep["rot"], keep["scale"]
+            if keep["parent"]:
+                rig.parent = keep["parent"]
+            new_coll = bpy.data.collections.get(rep["collection"])
+            if keep["colls"] and new_coll and scene.collection not in keep["colls"]:
+                for c in keep["colls"]:
+                    if new_coll.name not in c.children:
+                        c.children.link(new_coll)
+                if new_coll.name in scene.collection.children:
+                    scene.collection.children.unlink(new_coll)
+            act = keep["action"]
+            if act:
+                rig.animation_data_create()
+                rig.animation_data.action = act
+                if keep["slot"] is not None and hasattr(rig.animation_data, "action_slot"):
+                    try:
+                        rig.animation_data.action_slot = keep["slot"]
+                    except Exception:
+                        pass
+                act.use_fake_user = False
         miss = res["counts"].get(key, {}).get("missing", 0)
-        built.append(key + (" (replaced)" if place else "") + (f" ({miss} missing)" if miss else ""))
+        built.append(name + (f" (replaced {keep['old']})" if keep else "") + (f" ({miss} missing)" if miss else ""))
         wm.progress_update(i + 1)
     wm.progress_end()
+    _sync_targets(bpy.context)
     msg = f"Build: {len(built)} built" + (f": {', '.join(built)}" if built else "")
-    if skipped:
-        msg += f"; already in scene, skipped: {', '.join(skipped)}"
-    if res.get("unreadable"):
-        msg += f"; could not read the save data of: {', '.join(res['unreadable'])}"
+    unread = sorted(set(failed) | set(res.get("unreadable") or []))
+    if unread:
+        msg += f"; could not read the save data of: {', '.join(unread)}"
     if res.get("missingMods"):
         msg += f"; mods not downloaded: {', '.join(res['missingMods'][:5])}"
     wm.pzss_status = msg
     print("[PZ Scene Setup] " + msg)
+    _undo_step("PZ Scene Setup: " + ("add" if mode == "ADD" else "replace") + " characters")
+
+
+def _undo_step(label):
+    """The build runs after the button's own undo step, so add one: Ctrl+Z then takes the whole build back."""
+    try:
+        win = bpy.context.window_manager.windows[0]
+        with bpy.context.temp_override(window=win):
+            bpy.ops.ed.undo_push(message=label)
+    except Exception:
+        pass
+
+
+class PZSS_OT_targets(bpy.types.Operator):
+    """Replace list: set every (or every selected) scene character to one ticked character, clear, or re-read the scene"""
+    bl_idname = "pzss.targets"
+    bl_label = "Replace list"
+    action: bpy.props.EnumProperty(items=[("ALL", "All", ""), ("SELECTED", "Selected", ""), ("CLEAR", "Clear", ""),
+                                          ("REFRESH", "Refresh", "")])
+
+    def execute(self, context):
+        wm = context.window_manager
+        _sync_targets(context)
+        if self.action == "REFRESH":
+            return {'FINISHED'}
+        pick = "KEEP" if self.action == "CLEAR" else wm.pzss_fill
+        if pick in ("", "KEEP") and self.action != "CLEAR":
+            self.report({'ERROR'}, "Tick a character in the list above first"); return {'CANCELLED'}
+        chosen = None
+        if self.action == "SELECTED":
+            chosen = set()
+            for o in context.selected_objects:          # a selected body or clothing piece counts for its rig
+                r = o if o.type == 'ARMATURE' else o.find_armature() or o.parent
+                if r and r.name.endswith("_Rig"):
+                    chosen.add(r.name)
+            if not chosen:
+                self.report({'ERROR'}, "Select characters in the viewport first"); return {'CANCELLED'}
+        n = 0
+        for t in wm.pzss_targets:
+            if chosen is None or t.name in chosen:
+                t.with_ = pick
+                n += 1
+        self.report({'INFO'}, f"{n} character(s) set to {pick if pick != 'KEEP' else 'keep'}")
+        return {'FINISHED'}
 
 
 class PZSS_OT_build(bpy.types.Operator):
-    """Read the ticked characters' looks, find their model and texture files, and build them at the 3D cursor
-(in a row along X). Characters already in the scene are skipped unless Replace is on (then they keep their spot)"""
+    """Add: build the ticked characters at the 3D cursor, in a row along X.
+Replace: each scene character given a replacement is deleted, and the new one takes its place, size, collection and clip"""
     bl_idname = "pzss.build"
-    bl_label = "Build ticked characters"
+    bl_label = "Build"
 
     def execute(self, context):
         wm = context.window_manager
         if _busy():
             self.report({'WARNING'}, "Still busy: " + _JOB["label"]); return {'CANCELLED'}
-        keys = [c.name for c in wm.pzss_chars if c.use]
-        if not keys or not wm.pzss_folder:
-            self.report({'ERROR'}, "Fetch a source and tick at least one character"); return {'CANCELLED'}
+        if not wm.pzss_folder:
+            self.report({'ERROR'}, "Fetch a source first"); return {'CANCELLED'}
+        if wm.pzss_build_mode == "ADD":
+            keys = [c.name for c in wm.pzss_chars if c.use]
+            plan = ("ADD", keys)
+            if not keys:
+                self.report({'ERROR'}, "Tick at least one character"); return {'CANCELLED'}
+        else:
+            _sync_targets(context)
+            pairs = [(t.name, t.with_) for t in wm.pzss_targets if t.with_ not in ("", "KEEP")]
+            plan = ("REPLACE", pairs)
+            keys = sorted({k for _, k in pairs})
+            if not pairs:
+                self.report({'ERROR'}, "Choose a replacement for at least one scene character"); return {'CANCELLED'}
         if not builder.has_x_importer():
             self.report({'ERROR'}, "Install the 'DirectX X Format' importer first (Get Extensions > search DirectX)")
             return {'CANCELLED'}
         gd, wd, folder = game_dir(), workshop_dir(), wm.pzss_folder
         if not gd:
             self.report({'ERROR'}, "Project Zomboid folder not found: set it in the add-on preferences"); return {'CANCELLED'}
-        _run(f"Read looks ({len(keys)})", lambda log: fetch.looks(folder, keys, gd, wd, log), _build_all)
+        _run(f"Read looks ({len(keys)})", lambda log: fetch.looks(folder, keys, gd, wd, log),
+             lambda res: _build_all(res, plan))
         return {'FINISHED'}
 
 
@@ -445,20 +588,42 @@ class PZSS_PT_get(bpy.types.Panel):
                 r.prop(c, "use", text=f"{c.name}  ({c.character})" if c.character != c.name else c.name)
                 r.label(text=c.info)
             col = lay.column(align=True)
-            col.label(text="3. Build at the 3D cursor")
-            row = col.row(align=True)
-            row.prop(wm, "pzss_scale")
-            row.prop(wm, "pzss_spacing")
-            col.prop(wm, "pzss_replace", text="Replace characters already in the scene")
-            big = lay.column()
-            big.scale_y = 1.3
-            big.operator("pzss.build", text="Build ticked characters", icon='OUTLINER_OB_ARMATURE')
+            col.label(text="3. Build")
+            col.prop(wm, "pzss_build_mode", expand=True)
+            if wm.pzss_build_mode == "ADD":
+                row = col.row(align=True)
+                row.prop(wm, "pzss_scale")
+                row.prop(wm, "pzss_spacing")
+                big = lay.column()
+                big.scale_y = 1.3
+                n = sum(c.use for c in wm.pzss_chars)
+                big.operator("pzss.build", text=f"Add {n} ticked at the 3D cursor", icon='OUTLINER_OB_ARMATURE')
+            else:
+                box = lay.box()
+                row = box.row(align=True)
+                row.prop(wm, "pzss_fill", text="")
+                row.operator("pzss.targets", text="All").action = "ALL"
+                row.operator("pzss.targets", text="Selected").action = "SELECTED"
+                row.operator("pzss.targets", text="", icon='X').action = "CLEAR"
+                row.operator("pzss.targets", text="", icon='FILE_REFRESH').action = "REFRESH"
+                if not len(wm.pzss_targets):
+                    box.label(text="No characters in the scene (press refresh)", icon='INFO')
+                for t in wm.pzss_targets:
+                    r = box.row(align=True)
+                    r.label(text=t.name[:-4], icon='OUTLINER_OB_ARMATURE')
+                    r.prop(t, "with_", text="")
+                n = sum(t.with_ not in ("", "KEEP") for t in wm.pzss_targets)
+                big = lay.column()
+                big.scale_y = 1.3
+                big.operator("pzss.build", text=f"Replace {n} character(s)", icon='FILE_REFRESH')
+                lay.label(text="Old characters are deleted; new ones keep their spot, size and clip", icon='INFO')
 
 
 CLASSES = (PZSS_Profile, PZSS_UL_profiles, PZSS_OT_profile_add, PZSS_OT_profile_remove, PZSS_OT_profile_import,
-           PZSS_Prefs, PZSS_Char, PZSS_OT_sources, PZSS_OT_fetch, PZSS_OT_tick_all, PZSS_OT_build, PZSS_PT_get)
+           PZSS_Prefs, PZSS_Char, PZSS_Target, PZSS_OT_sources, PZSS_OT_fetch, PZSS_OT_tick_all, PZSS_OT_targets,
+           PZSS_OT_build, PZSS_PT_get)
 WM_PROPS = ("pzss_src_kind", "pzss_src_id", "pzss_chars", "pzss_folder", "pzss_status", "pzss_scale", "pzss_spacing",
-            "pzss_replace")
+            "pzss_build_mode", "pzss_targets", "pzss_fill")
 
 
 def register():
@@ -478,7 +643,13 @@ def register():
                                             description="1.8 = about 1.75 m tall on a set where 1 tile = 1 m")
     wm.pzss_spacing = bpy.props.FloatProperty(name="Spacing", default=1.0, min=0, max=20, unit='LENGTH',
                                               description="Distance between new characters along X")
-    wm.pzss_replace = bpy.props.BoolProperty(name="Replace", default=False)
+    wm.pzss_build_mode = bpy.props.EnumProperty(name="Build", items=[
+        ("ADD", "Add new", "Build the ticked characters at the 3D cursor"),
+        ("REPLACE", "Replace in scene", "Swap characters already in the scene for ticked ones")], default="ADD",
+        update=_mode_changed)
+    wm.pzss_targets = bpy.props.CollectionProperty(type=PZSS_Target)
+    wm.pzss_fill = bpy.props.EnumProperty(name="Set to", items=_target_items,
+                                          description="The ticked character to put in with All / Selected")
 
 
 def unregister():

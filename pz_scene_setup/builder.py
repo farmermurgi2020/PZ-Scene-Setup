@@ -237,9 +237,11 @@ def _cleanup(objs, keep):
             bpy.data.objects.remove(o, do_unlink=True)
 
 
-def build(resolved_path, offset=(0.0, 0.0, 0.0), scale=1.0):
+def build(resolved_path, offset=(0.0, 0.0, 0.0), scale=1.0, name=None):
+    """name: object/collection name to use instead of the character key (a second copy: "Mell_2")."""
     R = json.load(open(resolved_path, encoding="utf-8"))
-    user = R["username"]
+    user = name or R["username"]
+    colls_before = set(bpy.data.collections)      # only collections the importers add get cleaned up below
     coll = bpy.data.collections.new("CH_" + user)
     bpy.context.scene.collection.children.link(coll)
     report = {"user": user, "parts": [], "skipped": []}
@@ -315,11 +317,12 @@ def build(resolved_path, offset=(0.0, 0.0, 0.0), scale=1.0):
         _cleanup(new, set(meshes))
         report["parts"].append(f"{key} {h.get('shownUnderHat') or h['style']}")
 
-    for c in list(bpy.data.collections):          # importers leave empty collections behind
-        if not c.objects and not c.children and c is not coll:
+    for c in list(bpy.data.collections):          # importers leave empty collections behind (never touch the user's)
+        if c not in colls_before and not c.objects and not c.children and c is not coll:
             bpy.data.collections.remove(c)
     rig.location = offset
     # the .x import is mirrored (scale.x negative; display only, pipeline rule). scale: game model units -> set metres
     # (a character is 0.97 units tall; 1.8 makes ~1.75 m on a set where 1 tile = 1 m)
     rig.scale = (-scale, scale, scale)
+    report["rig"], report["collection"] = rig.name, coll.name
     return report
