@@ -220,40 +220,77 @@ def _axis_end(a, p):
     return Vector((p.x, a.y, a.z)) if abs(p.x - a.x) >= abs(p.y - a.y) else Vector((a.x, p.y, a.z))
 
 
+MODE_TEXT = {"DRAW": "Draw", "SEPARATE": "Separate", "DELETE": "Delete"}
+
+
 class PZSS_OT_fence_draw(bpy.types.Operator):
-    """Draw a fence on the tile grid: click the start, click the end of each run (Shift+click = gate), Backspace
-undoes a run, Enter or right-click finishes, Esc cancels. The fence is one object (delete it to remove it all)"""
+    """Draw a fence on the tile grid, or cut one. Draw: click the start, click the end of each run; G places the
+4-tile gate next. Separate / Delete: click both ends of the stretch to split off or remove. Backspace undoes,
+Enter or right-click finishes, Esc cancels"""
     bl_idname = "pzss.fence_draw"
     bl_label = "Draw fence"
     bl_options = {'REGISTER', 'UNDO'}
+    mode: bpy.props.EnumProperty(items=[("DRAW", "Draw", ""), ("SEPARATE", "Separate", ""), ("DELETE", "Delete", "")])
+
+    @classmethod
+    def description(cls, context, props):
+        return {"DRAW": "Draw a fence on the tile grid: click the start, then the end of each run. G: the next piece is "
+                        "the 4-tile gate. Backspace: undo. Enter / right-click: finish. Esc: cancel",
+                "SEPARATE": "Split part of a fence into its own object: click both ends of the stretch on the fence "
+                            "line (repeat as needed). Enter / right-click: done",
+                "DELETE": "Remove part of a fence: click both ends of the stretch on the fence line (repeat as "
+                          "needed). Enter / right-click: done"}[props.mode]
 
     def invoke(self, context, event):
         if context.area is None or context.area.type != 'VIEW_3D':
             self.report({'ERROR'}, "Use it from the 3D view's sidebar"); return {'CANCELLED'}
         self.kind = context.window_manager.pzss_fence_kind
-        if self.kind not in rules.fence_types():
+        types = rules.fence_types()
+        if self.mode == "DRAW" and self.kind not in types:
             self.report({'ERROR'}, "Pick a fence type first"); return {'CANCELLED'}
+        if self.mode != "DRAW" and not rules.fences(context.scene):
+            self.report({'ERROR'}, "No fences in the scene"); return {'CANCELLED'}
+        self.has_gate = bool(types.get(self.kind, {}).get("gate_x"))
         self.z = context.scene.cursor.location.z
-        self.points, self.gates, self.hover = [], [], None
+        self.points, self.gates, self.hover, self.gate_next, self.cuts = [], [], None, False, 0
         self._handle = bpy.types.SpaceView3D.draw_handler_add(self._draw, (), 'WINDOW', 'POST_VIEW')
         context.window_manager.modal_handler_add(self)
         context.window.cursor_modal_set('CROSSHAIR')
         self._header(context)
         return {'RUNNING_MODAL'}
 
+    def _end_point(self, p):
+        a = self.points[-1]
+        e = _axis_end(a, p)
+        if self.mode == "DRAW" and self.gate_next:             # a gate is exactly 4 tiles, towards the mouse
+            d = e - a
+            if d.length < 0.5:
+                d = Vector((1, 0, 0))
+            e = a + d.normalized() * rules.GATE_TILES
+            e = Vector((round(e.x), round(e.y), a.z))
+        return e
+
     def _segments(self):
         segs = [(self.points[i], self.points[i + 1], self.gates[i]) for i in range(len(self.points) - 1)]
         return [s for s in segs if (s[1] - s[0]).length > 0.5]
 
     def _header(self, context):
-        runs = self._segments()
-        tiles = int(sum((b - a).length for a, b, _ in runs))
         cur = ""
         if self.points and self.hover is not None:
-            cur = f"  |  this run: {int((_axis_end(self.points[-1], self.hover) - self.points[-1]).length)} tiles"
-        step = "Click the start point" if not self.points else "Click the end (Shift = gate)"
-        context.area.header_text_set(f"Draw {rules.fence_types()[self.kind]["label"]} fence: {step}  |  Backspace: undo run  |  "
-                                     f"Enter / right-click: finish  |  Esc: cancel  |  {len(runs)} run(s), {tiles} tiles{cur}")
+            cur = f"  |  this stretch: {int((self._end_point(self.hover) - self.points[-1]).length)} tiles"
+        if self.mode == "DRAW":
+            runs = self._segments()
+            tiles = int(sum((b - a).length for a, b, _ in runs))
+            step = "Click the start point" if not self.points else (
+                "Click where the gate goes" if self.gate_next else "Click the end of the run")
+            gate = ("  |  G: gate " + ("ON" if self.gate_next else "off")) if self.has_gate else ""
+            text = (f"Draw {rules.fence_types()[self.kind]['label']}: {step}{gate}  |  Backspace: undo  |  "
+                    f"Enter / right-click: finish  |  Esc: cancel  |  {len(runs)} run(s), {tiles} tiles{cur}")
+        else:
+            step = "Click one end of the stretch" if not self.points else "Click the other end"
+            text = (f"{MODE_TEXT[self.mode]} fence part: {step}  |  Enter / right-click: done  |  Esc: stop  |  "
+                    f"{self.cuts} tile(s) so far{cur}")
+        context.area.header_text_set(text)
 
     def _draw(self):
         import gpu
@@ -291,16 +328,21 @@ undoes a run, Enter or right-click finishes, Esc cancels. The fence is one objec
             sh.uniform_float("color", col)
             batch_for_shader(sh, 'TRIS', {"pos": tris}).draw(sh)
 
+        cut_col = (1.0, 0.25, 0.2, 0.9) if self.mode == "DELETE" else (1.0, 0.8, 0.1, 0.9)
         for a, b, gate in self._segments():
             tiles_along(a, b, (0.2, 0.6, 1.0, 0.18))
-            bar(a, b, (1.0, 0.75, 0.1, 0.9) if gate else (0.2, 0.8, 1.0, 0.95))
+            bar(a, b, (1.0, 0.55, 0.1, 0.95) if gate else (0.2, 0.8, 1.0, 0.95))
         if self.points and self.hover is not None:
             a = self.points[-1]
-            b = _axis_end(a, self.hover)
-            tiles_along(a, b, (1.0, 1.0, 1.0, 0.15))
-            bar(a, b, (1.0, 1.0, 1.0, 0.7))
+            b = self._end_point(self.hover)
+            if self.mode == "DRAW":
+                tiles_along(a, b, (1.0, 0.6, 0.1, 0.22) if self.gate_next else (1.0, 1.0, 1.0, 0.15))
+                bar(a, b, (1.0, 0.55, 0.1, 0.9) if self.gate_next else (1.0, 1.0, 1.0, 0.7))
+            else:
+                tiles_along(a, b, cut_col[:3] + (0.2,))
+                bar(a, b, cut_col, 0.09)
         if self.hover is not None:                     # the grid point under the mouse
-            p = self.hover if not self.points else _axis_end(self.points[-1], self.hover)
+            p = self._end_point(self.hover) if self.points else self.hover
             bar(p - Vector((0.15, 0, 0)), p + Vector((0.15, 0, 0)), (1, 1, 1, 1), 0.15)
         gpu.state.blend_set('NONE')
 
@@ -319,6 +361,10 @@ undoes a run, Enter or right-click finishes, Esc cancels. The fence is one objec
             self.hover = _ground_point(context, event, self.z)
             self._header(context)
             return {'RUNNING_MODAL'}
+        if event.type == 'G' and event.value == 'PRESS' and self.mode == "DRAW" and self.has_gate:
+            self.gate_next = not self.gate_next
+            self._header(context)
+            return {'RUNNING_MODAL'}
         if event.type == 'LEFTMOUSE' and event.value == 'PRESS':
             p = _ground_point(context, event, self.z)
             if p is None:
@@ -326,24 +372,32 @@ undoes a run, Enter or right-click finishes, Esc cancels. The fence is one objec
             if not self.points:
                 self.points.append(p)
             else:
-                e = _axis_end(self.points[-1], p)
+                e = self._end_point(p)
                 if (e - self.points[-1]).length > 0.5:
-                    self.points.append(e)
-                    self.gates.append(event.shift)
+                    if self.mode == "DRAW":
+                        self.points.append(e)
+                        self.gates.append(self.gate_next)
+                        self.gate_next = False
+                    else:                                  # cut right away, then start the next stretch
+                        self.cuts += rules.cut(context.scene, self.points[-1], e, self.mode)
+                        self.points = []
             self._header(context)
             return {'RUNNING_MODAL'}
         if event.type == 'BACK_SPACE' and event.value == 'PRESS':
             if self.points:
                 self.points.pop()
-                if self.gates:
+                if self.gates and len(self.gates) >= len(self.points):
                     self.gates.pop()
             self._header(context)
             return {'RUNNING_MODAL'}
         if event.type == 'ESC' and event.value == 'PRESS':
             self._end(context)
-            return {'CANCELLED'}
+            return {'CANCELLED'} if self.mode == "DRAW" else {'FINISHED'}
         if event.type in {'RET', 'NUMPAD_ENTER', 'RIGHTMOUSE'} and event.value == 'PRESS':
             self._end(context)
+            if self.mode != "DRAW":
+                _status(f"{MODE_TEXT[self.mode]}: {self.cuts} tile(s)")
+                return {'FINISHED'}
             segs = self._segments()
             if not segs:
                 return {'CANCELLED'}
@@ -354,7 +408,7 @@ undoes a run, Enter or right-click finishes, Esc cancels. The fence is one objec
             for o in context.selected_objects:
                 o.select_set(False)
             ob.select_set(True); context.view_layer.objects.active = ob
-            _status(f"{ob.name}: {len(segs)} run(s), {panels} panel(s), {poles} pole(s). Delete it to remove it all")
+            _status(f"{ob.name}: {len(segs)} run(s), {panels} tile(s), {poles} pole(s). Delete it to remove it all")
             return {'FINISHED'}
         return {'RUNNING_MODAL'}
 
@@ -371,13 +425,23 @@ def _fence_items(self, context):
     return _FENCE_ITEMS
 
 
+def _sprite_of(o):
+    """The game sprite a scene object was made from (library pieces remember it), or None."""
+    sp = o.get("pz_sprite")
+    if not sp and o.name.startswith("PZ_"):
+        sp = o.name[3:].split(".")[0]
+    return str(sp) if sp and not str(sp).startswith("vehicle:") else None
+
+
 def _picked_sprites(context):
-    """Sprites to start a new fence type from: selected pieces in the scene (active first), else the search pick."""
+    """(sprites, objects that aren't game pieces) from the selection (active first), else the search pick."""
     objs = [context.active_object] + [o for o in context.selected_objects if o != context.active_object]
-    out = [o["pz_sprite"] for o in objs if o and o.get("pz_sprite") and not str(o["pz_sprite"]).startswith("vehicle:")]
+    objs = [o for o in objs if o]
+    out = [_sprite_of(o) for o in objs if _sprite_of(o)]
+    unknown = [o.name for o in objs if not _sprite_of(o)]
     if not out and _selected(context):
         out = [_selected(context)]
-    return list(dict.fromkeys(out))
+    return list(dict.fromkeys(out)), unknown
 
 
 class PZSS_OT_fence_type_add(bpy.types.Operator):
@@ -392,12 +456,34 @@ one in the search). Saved in the library folder, so every project has it"""
     along_y: bpy.props.StringProperty(name="Panels along Y", description="Same for north-south runs (empty = as X)")
     pole: bpy.props.StringProperty(name="Pole", description="Pole sprite at ends, corners and gate sides (empty = none)")
     every: bpy.props.IntProperty(name="Pole every (tiles)", default=0, min=0, max=20, description="0 = only ends and corners")
+    gate_x: bpy.props.StringProperty(name="Gate along X", description="The 4 gate tiles on east-west runs, west to east "
+                                                                     "(empty = no gate)")
+    gate_y: bpy.props.StringProperty(name="Gate along Y", description="The 4 gate tiles on north-south runs, south to "
+                                                                     "north")
+    stretch: bpy.props.BoolProperty(name="Stretch to fill the tile", default=True,
+                                    description="Crop the panel art to its body so panels meet without gaps. Off: keep "
+                                                "the sprite's true width (gaps show where the art doesn't reach the "
+                                                "tile edge)")
+    strip_pole: bpy.props.BoolProperty(name="Remove thin pole from the art", default=False,
+                                       description="Cut a thin pole on the panel's edge out of the picture (use with a "
+                                                   "Pole sprite)")
+    _unknown = []
 
     def invoke(self, context, event):
-        picked = _picked_sprites(context)
+        picked, unknown = _picked_sprites(context)
+        PZSS_OT_fence_type_add._unknown = unknown
         if picked:
             self.along_x = ", ".join(picked)
-        return context.window_manager.invoke_props_dialog(self, width=460)
+        return context.window_manager.invoke_props_dialog(self, width=480)
+
+    def draw(self, context):
+        lay = self.layout
+        if PZSS_OT_fence_type_add._unknown:
+            box = lay.box()
+            box.label(text="Not game pieces (skipped): " + ", ".join(PZSS_OT_fence_type_add._unknown[:3]), icon='ERROR')
+            box.label(text="Use pieces from the PZ Assets library or the search")
+        for p in ("name", "along_x", "along_y", "pole", "every", "gate_x", "gate_y", "stretch", "strip_pole"):
+            lay.prop(self, p)
 
     def execute(self, context):
         C = service.ctx()
@@ -405,13 +491,15 @@ one in the search). Saved in the library folder, so every project has it"""
             return [t.strip() for t in text.split(",") if t.strip()]
         x, y = toks(self.along_x), toks(self.along_y)
         y = y or x
-        bad = [t for t in x + y + toks(self.pole) if t.partition(":")[0] not in C.index.sprites]
+        gx, gy = toks(self.gate_x), toks(self.gate_y)
+        bad = [t for t in x + y + toks(self.pole) + gx + gy if t.partition(":")[0] not in C.index.sprites]
         if not x or bad:
             self.report({'ERROR'}, f"Unknown sprite(s): {', '.join(bad)}" if bad else "Give at least one panel sprite")
             return {'CANCELLED'}
         key = "U_" + "".join(ch if ch.isalnum() else "_" for ch in self.name)[:40]
         rules.save_custom(key, {"label": self.name, "x": x, "y": y, "pole": self.pole.strip() or None,
-                                "every": self.every})
+                                "every": self.every, "stretch": self.stretch, "strip_pole": self.strip_pole,
+                                "gate_x": gx, "gate_y": gy or gx})
         context.window_manager.pzss_fence_kind = key
         _status(f"Fence type '{self.name}' added")
         return {'FINISHED'}
@@ -520,11 +608,15 @@ class PZSS_PT_rules(bpy.types.Panel):
         row.prop(wm, "pzss_fence_kind", text="")
         row.operator("pzss.fence_type_add", text="", icon='ADD')
         row.operator("pzss.fence_type_remove", text="", icon='REMOVE')
-        box.operator("pzss.fence_draw", icon='GREASEPENCIL')
+        row = box.row(align=True)
+        row.operator("pzss.fence_draw", text="Draw", icon='GREASEPENCIL').mode = "DRAW"
+        row.operator("pzss.fence_draw", text="Separate", icon='MOD_EDGESPLIT').mode = "SEPARATE"
+        row.operator("pzss.fence_draw", text="Delete", icon='TRASH').mode = "DELETE"
         col = box.column(align=True)
-        col.label(text="Click start, click end of each run")
-        col.label(text="Shift+click: gate  |  Backspace: undo")
-        col.label(text="Enter / right-click: done  |  Esc: cancel")
+        col.label(text="Draw: click start, click end of each run")
+        col.label(text="G: next piece is the 4-tile gate")
+        col.label(text="Separate / Delete: click both ends of a stretch")
+        col.label(text="Backspace: undo  |  Enter / right-click: done")
 
 
 CLASSES = (PZSS_AssetHit, PZSS_UL_assets, PZSS_OT_asset, PZSS_OT_vehicle, PZSS_OT_starter, PZSS_OT_library_refresh,

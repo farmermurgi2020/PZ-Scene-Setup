@@ -214,6 +214,63 @@ def crop_columns(img, min_fill=0.03, body=False):
     return img if not len(cols) else np.ascontiguousarray(img[:, cols[0]:cols[-1] + 1])
 
 
+def panel(full, side=None, stretch=True, strip_pole=False):
+    """A fence/wall panel texture for one tile, row 0 = top. Returns (image, overhang_left, overhang_right) with the
+    overhangs as fractions of the tile.
+
+    stretch: crop the panel to its body (ignoring a coil on top / feet below) so it fills the tile and neighbours meet;
+    off: keep the sprite's true width (gaps where the art doesn't reach the tile edge). strip_pole: cut a thin built-in
+    pole off either edge (the chain-link panels carry one; the fence gets the game's 3D pole instead). Coil overhang:
+    columns beyond the body that hold only the top part (razor coil) are kept, so the coil runs on into the next tile."""
+    flat, side = wall(full, side)
+    if not stretch:
+        return flat, 0.0, 0.0
+    h, w = flat.shape[:2]
+    a = flat[:, :, 3] > 127
+    body = a[int(h * 0.15):int(h * 0.85)]
+    cols = np.nonzero(body.sum(axis=0) > 0.03 * body.shape[0])[0]
+    if not len(cols):
+        return flat, 0.0, 0.0
+    c0, c1 = int(cols[0]), int(cols[-1])
+    if strip_pole:                                         # thin solid column(s) at an edge = a pole
+        solid = body.mean(axis=0)
+        for _ in range(12):
+            if c1 - c0 > 10 and solid[c0] > 0.8:
+                c0 += 1
+            else:
+                break
+        for _ in range(12):
+            if c1 - c0 > 10 and solid[c1] > 0.8:
+                c1 -= 1
+            else:
+                break
+        while c1 - c0 > 10 and body[:, c0].mean() < 0.01:
+            c0 += 1
+        while c1 - c0 > 10 and body[:, c1].mean() < 0.01:
+            c1 -= 1
+    top = a[:int(h * 0.2)]
+    max_ext = int((c1 - c0) * 0.2)
+    e0 = 0
+    while e0 < max_ext and c0 - e0 - 1 >= 0 and top[:, c0 - e0 - 1].any():
+        e0 += 1
+    e1 = 0
+    while e1 < max_ext and c1 + e1 + 1 < w and top[:, c1 + e1 + 1].any():
+        e1 += 1
+    if strip_pole and c1 - c0 > 20:                       # the pole's faint 1-2 px sliver at the very edge
+        c0, c1 = c0 + 2, c1 - 2
+    img = np.ascontiguousarray(flat[:, c0 - e0:c1 + e1 + 1]).copy()
+    if strip_pole:                                         # the pole's cap sticks up above the panel: clear it
+        rows = np.nonzero((img[:, :, 3] > 127).mean(axis=1) > 0.15)[0]
+        if len(rows) and rows[0] > 2:
+            img[:rows[0] - 1, :, 3] = 0
+    if e0:
+        img[int(h * 0.2):, :e0, 3] = 0                     # overhang: only the coil, never a neighbour's post or foot
+    if e1:
+        img[int(h * 0.2):, img.shape[1] - e1:, 3] = 0
+    bw = float(c1 - c0 + 1)
+    return img, e0 / bw, e1 / bw
+
+
 def box(full, scale=2):
     """Box-shaped prop (crate, Hesco) -> top/left/right face textures + size in metres."""
     x0, y0, x1, y1 = bbox(full)

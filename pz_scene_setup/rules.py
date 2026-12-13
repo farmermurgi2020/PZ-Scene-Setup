@@ -1,9 +1,9 @@
-"""Assembly rules: game placement rules applied for you (fence runs with poles, tile snapping).
+"""Assembly rules: game placement rules applied for you (fences and walls drawn on the tile grid, tile snapping).
 
-Fence: drawn with the Draw fence tool (ui_assets) as runs along the tile grid lines, like the game's fences on tile
-edges. build_fence makes one object from the runs: flat panels along each run (none on gates) and the family's pole at
-every end, corner and gate side plus every N tiles from each run's start, as in-game (chain-link: every 2). Fences whose
-panels carry their own posts (the military razor-wire fence) get no extra poles.
+A fence is drawn (ui_assets Draw fence) as runs along the tile grid lines, as the game's fences stand on tile edges.
+Each tile gets one panel from the type's pattern (the pattern restarts at every run's start, so a run always begins with
+its first panel); a gate is the game's 4-tile double gate. The type's pole goes at run ends, corners and gate sides and
+every N tiles. A fence is ONE object that remembers its tiles (custom properties), so Separate and Delete can cut it.
 """
 import json
 import math
@@ -14,14 +14,23 @@ from mathutils import Matrix, Vector
 
 from . import convert, service, sprites
 
-# A fence type: label, the panel pattern along X (east-west runs) and along Y (north-south runs) as "sprite:side" tokens
-# (side n or w = which edge of the sprite's tile is flattened; leave it out to guess), repeated tile by tile by world
-# position, and an optional pole sprite every N tiles (plus ends, corners and gate sides).
+WIRE_GATE_X = ["fixtures_doors_fences_01_66:n", "fixtures_doors_fences_01_67:n",
+               "fixtures_doors_fences_01_74:n", "fixtures_doors_fences_01_75:n"]      # game DoubleDoor 1-4, west->east
+WIRE_GATE_Y = ["fixtures_doors_fences_01_72:w", "fixtures_doors_fences_01_73:w",
+               "fixtures_doors_fences_01_64:w", "fixtures_doors_fences_01_65:w"]      # south->north
+GATE_TILES = 4
+
+# A fence type: label; panel pattern along X (east-west runs) and along Y (north-south runs) as "sprite:side" tokens
+# (side n or w = which edge of the sprite's tile is flattened; leave it out to guess), the first panel starting every
+# run; an optional pole sprite every N tiles; gate_x / gate_y = the 4 gate tiles in world order; stretch = fill the
+# tile (else true width); strip_pole = cut a thin pole out of the panel art (the 3D pole replaces it).
 FENCES = {
-    "CHAIN": {"label": "Chain-link", "x": ["fencing_01_56:n"], "y": ["fencing_01_56:n"],
-              "pole": "fencing_01_61", "every": 2},
-    "RAZOR": {"label": "Military razor wire", "x": ["fencing_01_88:n", "fencing_01_89:n"],
-              "y": ["fencing_01_90:w", "fencing_01_91:w"], "pole": None, "every": 0},   # posts are in the panels
+    "CHAIN": {"label": "Chain-link", "x": ["fencing_01_56:n"], "y": ["fencing_01_58:w"],
+              "pole": "fencing_01_61", "every": 2, "stretch": True, "strip_pole": True,
+              "gate_x": WIRE_GATE_X, "gate_y": WIRE_GATE_Y},
+    "RAZOR": {"label": "Military razor wire", "x": ["fencing_01_89:n", "fencing_01_88:n"],
+              "y": ["fencing_01_90:w", "fencing_01_91:w"], "pole": None, "every": 0,    # posts are in the panels
+              "stretch": True, "strip_pole": False, "gate_x": WIRE_GATE_X, "gate_y": WIRE_GATE_Y},
 }
 CUSTOM_FILE = "fence_types.json"
 
@@ -61,14 +70,18 @@ def remove_custom(key):
 def describe(t):
     pole = f"pole every {t['every']} tiles" if t.get("pole") and t.get("every") else (
         "poles at ends and corners" if t.get("pole") else "no extra poles")
-    return f"{len(t['x'])}-tile pattern, {pole}"
+    gate = ", 4-tile gate" if t.get("gate_x") else ""
+    return f"{len(t['x'])}-tile pattern, {pole}{gate}"
 
 
-def _panel_material(C, token):
+def _panel(C, token, t, gate):
+    """(material, overhang left, overhang right) for one panel token."""
     sprite, _, side = token.partition(":")
-    flat, side = sprites.wall(C.index.image(sprite), side or None)
-    path = convert.save_png(sprites.crop_columns(flat, body=True), f"{C.tex_dir}/{sprite}_{side}_panel.png")
-    return convert.material(path)
+    stretch, strip = bool(t.get("stretch", True)), bool(t.get("strip_pole")) and not gate
+    img, el, er = sprites.panel(C.index.image(sprite), side or None, stretch=stretch, strip_pole=strip)
+    tag = ("s" if stretch else "t") + ("p" if strip else "")
+    path = convert.save_png(img, f"{C.tex_dir}/{sprite}_{side or 'a'}_{tag}.png")
+    return convert.material(path), el, er
 
 
 def safe_collection(context):
@@ -84,49 +97,72 @@ def safe_collection(context):
     return c
 
 
-def build_fence(segments, kind, coll, name=None):
-    """segments: [(a, b, gate)] with a, b world points on the ground. Returns (object, panels, poles)."""
-    t = fence_types()[kind]
-    label, pole_sprite, every = t["label"], t.get("pole"), int(t.get("every") or 0)
-    C = service.ctx()
-    tokens = list(dict.fromkeys(t["x"] + t["y"]))
-    mats = [_panel_material(C, k) for k in tokens]
-    origin = Vector(segments[0][0])
-    verts, faces, uvs, face_mat, poles = [], [], [], [], {}
-    h = sprites.WALL_M
+def plan(segments, t):
+    """segments [(a, b, gate)] in world space -> (tiles, poles). tile = [x0, y0, x1, y1, token, gate] read west->east or
+    south->north; poles = [[x, y]] at run ends, corners, gate sides and every N tiles from each run's start."""
+    every = int(t.get("every") or 0) if t.get("pole") else 0
+    tiles, poles = [], {}
     for a, b, gate in segments:
-        a, b = Vector(a) - origin, Vector(b) - origin
-        b.z = a.z = 0.0
-        length = (b - a).length
-        if length < 1e-3:
-            continue
-        for p in (a, b):                                   # ends, corners and gate sides
-            poles[(round(p.x, 3), round(p.y, 3))] = p
-        if every:
-            for i in range(every, int(math.floor(length + 1e-6)), every):
-                q = a.lerp(b, i / length)
-                poles[(round(q.x, 3), round(q.y, 3))] = q
-        if gate:
+        a, b = Vector((a[0], a[1])), Vector((b[0], b[1]))
+        n = int(round((b - a).length))
+        if n < 1:
             continue
         along_x = abs(b.x - a.x) >= abs(b.y - a.y)
-        pattern = t["x"] if along_x else t["y"]
-        lo, hi = (a, b) if (a.x, a.y) <= (b.x, b.y) else (b, a)     # panels always read west->east / south->north
-        n_tiles = max(1, int(round(length)))
-        for i in range(n_tiles):                                     # one panel per tile, pattern by world position
-            p0, p1 = lo.lerp(hi, i / n_tiles), lo.lerp(hi, (i + 1) / n_tiles)
-            world = (origin.x + p0.x) if along_x else (origin.y + p0.y)
-            tok = pattern[int(math.floor(world + 0.5)) % len(pattern)]
-            k = len(verts)
-            verts += [(p0.x, p0.y, 0), (p1.x, p1.y, 0), (p1.x, p1.y, h), (p0.x, p0.y, h)]
-            faces.append((k, k + 1, k + 2, k + 3))
-            uvs += [(0, 0), (1, 0), (1, 1), (0, 1)]
-            face_mat.append(tokens.index(tok))
-    me = convert._mesh(name or f"Fence_{label.replace(' ', '')}", verts, faces, uvs, mats, face_mat=face_mat)
-    ob = bpy.data.objects.new(me.name, me)
-    coll.objects.link(ob)
-    ob.location = origin
-    ob["pz_fence"] = kind
-    npoles = len(poles) if pole_sprite else 0
+        d = (b - a) / n
+        forward = (d.x > 0) if along_x else (d.y > 0)
+        pattern = (t.get("gate_x") if along_x else t.get("gate_y")) if gate else (t["x"] if along_x else t["y"])
+        pattern = pattern or (t["x"] if along_x else t["y"])
+        for i in range(n):
+            p0, p1 = a + d * i, a + d * (i + 1)
+            if gate:            # the gate's pieces are in world order
+                tok = pattern[(i if forward else n - 1 - i) % len(pattern)]
+            else:               # the pattern starts at the run's start
+                tok = pattern[i % len(pattern)]
+            lo, hi = (p0, p1) if forward else (p1, p0)
+            tiles.append([round(lo.x, 4), round(lo.y, 4), round(hi.x, 4), round(hi.y, 4), tok, bool(gate)])
+        for p in (a, b):
+            poles[(round(p.x, 3), round(p.y, 3))] = 1
+        if every and not gate:
+            for i in range(every, n, every):
+                q = a + d * i
+                poles[(round(q.x, 3), round(q.y, 3))] = 1
+    return tiles, [list(k) for k in poles]
+
+
+def _touching(poles, tiles):
+    ends = {(round(x, 3), round(y, 3)) for t in tiles for x, y in ((t[0], t[1]), (t[2], t[3]))}
+    return [p for p in poles if (round(p[0], 3), round(p[1], 3)) in ends]
+
+
+def _fill_mesh(me, tiles, poles, t, coll):
+    """Panels (one quad per tile) and the pole geometry, in the object's own space."""
+    import bmesh
+    C = service.ctx()
+    h = sprites.WALL_M
+    tokens = list(dict.fromkeys(tl[4] for tl in tiles))
+    gate_of = {tl[4]: tl[5] for tl in tiles}
+    panels = {k: _panel(C, k, t, gate_of[k]) for k in tokens}
+    me.clear_geometry()
+    me.materials.clear()
+    for k in tokens:
+        me.materials.append(panels[k][0])
+    verts, faces, uvs, fm = [], [], [], []
+    for n, (x0, y0, x1, y1, tok, gate) in enumerate(tiles):
+        _, el, er = panels[tok]
+        a, b = Vector((x0, y0, 0)), Vector((x1, y1, 0))
+        d = (b - a).normalized()
+        off = Vector((-d.y, d.x, 0)) * (0.0006 if n % 2 else -0.0006)   # overlapping coil overhangs: no flicker
+        a, b = a - d * el + off, b + d * er + off
+        k = len(verts)
+        verts += [tuple(a), tuple(b), (b.x, b.y, h), (a.x, a.y, h)]
+        faces.append((k, k + 1, k + 2, k + 3))
+        uvs += [(0, 0), (1, 0), (1, 1), (0, 1)]
+        fm.append(tokens.index(tok))
+    tmp = convert._mesh("pzss_tmp", verts, faces, uvs, [panels[k][0] for k in tokens], face_mat=fm)
+    bm = bmesh.new()
+    bm.from_mesh(tmp)
+    bpy.data.meshes.remove(tmp)
+    pole_sprite = t.get("pole")
     if pole_sprite and poles:
         src = service.piece(pole_sprite, coll)             # the game's own pole (library / Viewpoint 3D model)
         c = sum((Vector(co[:2]) for co in src.bound_box), Vector((0, 0))) / 8   # the model sits off the tile centre
@@ -139,14 +175,12 @@ def build_fence(segments, kind, coll, name=None):
         base = len(me.materials)
         for m in pm.materials:
             me.materials.append(m)
-        import bmesh
-        bm = bmesh.new()
-        bm.from_mesh(me)
         uv = bm.loops.layers.uv.active or bm.loops.layers.uv.new("UVMap")
         pb = bmesh.new()
         pb.from_mesh(pm)
         puv = pb.loops.layers.uv.active
-        for p in poles.values():                           # pole geometry merged in: one object, deleted as one
+        for x, y in poles:                                  # merged in: one object, deleted as one
+            p = Vector((x, y, 0))
             vmap = {v: bm.verts.new(v.co + p) for v in pb.verts}
             for f in pb.faces:
                 try:
@@ -159,11 +193,89 @@ def build_fence(segments, kind, coll, name=None):
                     for l_new, l_old in zip(nf.loops, f.loops):
                         l_new[uv].uv = l_old[puv].uv
         pb.free()
-        bm.to_mesh(me)
-        bm.free()
         bpy.data.meshes.remove(pm)
+    bm.to_mesh(me)
+    bm.free()
     me.update()
-    return ob, len(faces), npoles
+
+
+def _store(ob, kind, tiles, poles):
+    ob["pz_fence"] = kind
+    ob["pz_tiles"] = json.dumps(tiles)
+    ob["pz_poles"] = json.dumps(poles)
+
+
+def _new_object(name, kind, tiles, poles, t, coll, matrix=None):
+    me = bpy.data.meshes.new(name)
+    ob = bpy.data.objects.new(name, me)
+    coll.objects.link(ob)
+    if matrix is not None:
+        ob.matrix_world = matrix
+    _fill_mesh(me, tiles, poles, t, coll)
+    _store(ob, kind, tiles, poles)
+    return ob
+
+
+def build_fence(segments, kind, coll, name=None):
+    """segments: [(a, b, gate)] world points on the ground (z = the first point's). Returns (object, panels, poles)."""
+    t = fence_types()[kind]
+    z = segments[0][0][2] if len(segments[0][0]) > 2 else 0.0
+    origin = Vector((segments[0][0][0], segments[0][0][1], z))
+    local = [((a[0] - origin.x, a[1] - origin.y), (b[0] - origin.x, b[1] - origin.y), g) for a, b, g in segments]
+    tiles, poles = plan(local, t)
+    if not t.get("pole"):
+        poles = []
+    ob = _new_object(name or f"Fence_{t['label'].replace(' ', '')}", kind, tiles, poles, t, coll,
+                     Matrix.Translation(origin))
+    return ob, len(tiles), len(poles)
+
+
+def fences(scene):
+    return [o for o in scene.objects if o.get("pz_tiles") and o.get("pz_fence") in fence_types()]
+
+
+def cut(scene, a, b, mode):
+    """Separate (mode SEPARATE) or delete (DELETE) the fence tiles lying on the grid line from a to b (world points).
+    Returns how many tiles were cut."""
+    done = 0
+    for ob in fences(scene):
+        inv = ob.matrix_world.inverted()
+        la, lb = inv @ Vector((a[0], a[1], ob.matrix_world.translation.z)), inv @ Vector((b[0], b[1], ob.matrix_world.translation.z))
+        la.z = lb.z = 0.0
+        seg = lb - la
+        L = seg.length
+        if L < 1e-6:
+            continue
+        u = seg / L
+
+        def on(x, y):
+            v = Vector((x, y, 0)) - la
+            along = v.dot(u)
+            return abs((v - u * along).length) < 0.05 and -0.05 <= along <= L + 0.05
+        tiles = json.loads(ob["pz_tiles"])
+        poles = json.loads(ob.get("pz_poles", "[]"))
+        inside = [tl for tl in tiles if on(tl[0], tl[1]) and on(tl[2], tl[3])]
+        if not inside:
+            continue
+        rest = [tl for tl in tiles if tl not in inside]
+        t = fence_types()[ob["pz_fence"]]
+        kind = ob["pz_fence"]
+        if mode == "SEPARATE":
+            colls = list(ob.users_collection)
+            new = _new_object(ob.name + "_part", kind, inside, _touching(poles, inside), t, colls[0], ob.matrix_world.copy())
+            for c in colls[1:]:
+                c.objects.link(new)
+        done += len(inside)
+        if rest:
+            keep = _touching(poles, rest)
+            _fill_mesh(ob.data, rest, keep, t, ob.users_collection[0])
+            _store(ob, kind, rest, keep)
+        else:
+            me = ob.data
+            bpy.data.objects.remove(ob, do_unlink=True)
+            if me.users == 0:
+                bpy.data.meshes.remove(me)
+    return done
 
 
 def set_tile_snap(scene, on):
