@@ -424,6 +424,17 @@ def _stretch_set(self, value):
     rules.set_stretch(self.pzss_fence_kind, value)
 
 
+def _models_get(self):
+    try:
+        return bool(rules.fence_types().get(self.pzss_fence_kind, {}).get("models", True))
+    except Exception:
+        return True
+
+
+def _models_set(self, value):
+    rules.set_switch(self.pzss_fence_kind, "models", value)
+
+
 _FENCE_ITEMS = []
 
 
@@ -478,6 +489,9 @@ one in the search). Saved in the library folder, so every project has it"""
     strip_pole: bpy.props.BoolProperty(name="Remove thin pole from the art", default=False,
                                        description="Cut a thin pole on the panel's edge out of the picture (use with a "
                                                    "Pole sprite)")
+    models: bpy.props.BoolProperty(name="Use 3D models", default=True,
+                                   description="A panel sprite that has a Viewpoint 3D model is placed as that model "
+                                               "instead of a flat picture")
     _unknown = []
 
     def invoke(self, context, event):
@@ -493,7 +507,7 @@ one in the search). Saved in the library folder, so every project has it"""
             box = lay.box()
             box.label(text="Not game pieces (skipped): " + ", ".join(PZSS_OT_fence_type_add._unknown[:3]), icon='ERROR')
             box.label(text="Use pieces from the PZ Assets library or the search")
-        for p in ("name", "along_x", "along_y", "pole", "every", "gate_x", "gate_y", "stretch", "strip_pole"):
+        for p in ("name", "along_x", "along_y", "pole", "every", "gate_x", "gate_y", "stretch", "strip_pole", "models"):
             lay.prop(self, p)
 
     def execute(self, context):
@@ -509,7 +523,7 @@ one in the search). Saved in the library folder, so every project has it"""
             return {'CANCELLED'}
         key = "U_" + "".join(ch if ch.isalnum() else "_" for ch in self.name)[:40]
         rules.save_custom(key, {"label": self.name, "x": x, "y": y, "pole": self.pole.strip() or None,
-                                "every": self.every, "stretch": self.stretch, "strip_pole": self.strip_pole,
+                                "every": self.every, "stretch": self.stretch, "strip_pole": self.strip_pole, "models": self.models,
                                 "gate_x": gx, "gate_y": gy or gx})
         context.window_manager.pzss_fence_kind = key
         _status(f"Fence type '{self.name}' added")
@@ -620,6 +634,7 @@ class PZSS_PT_rules(bpy.types.Panel):
         row.operator("pzss.fence_type_add", text="", icon='ADD')
         row.operator("pzss.fence_type_remove", text="", icon='REMOVE')
         box.prop(wm, "pzss_fence_stretch", icon='FULLSCREEN_ENTER')
+        box.prop(wm, "pzss_fence_models", icon='MESH_CUBE')
         row = box.row(align=True)
         row.operator("pzss.fence_draw", text="Draw", icon='GREASEPENCIL').mode = "DRAW"
         row.operator("pzss.fence_draw", text="Separate", icon='MOD_EDGESPLIT').mode = "SEPARATE"
@@ -634,7 +649,7 @@ class PZSS_PT_rules(bpy.types.Panel):
 CLASSES = (PZSS_AssetHit, PZSS_UL_assets, PZSS_OT_asset, PZSS_OT_vehicle, PZSS_OT_starter, PZSS_OT_library_refresh,
            PZSS_OT_fence_draw, PZSS_OT_fence_type_add, PZSS_OT_fence_type_remove, PZSS_OT_merge, PZSS_PT_assets, PZSS_PT_rules)
 WM_PROPS = ("pzss_assets", "pzss_asset_index", "pzss_asset_search", "pzss_asset_status", "pzss_vehicle",
-            "pzss_vehicle_skin", "pzss_fence_kind", "pzss_fence_stretch", "pzss_tile_snap")
+            "pzss_vehicle_skin", "pzss_fence_kind", "pzss_fence_stretch", "pzss_fence_models", "pzss_tile_snap")
 
 
 def register():
@@ -654,6 +669,10 @@ def register():
         description="On: the panel art is cropped to fill each tile, so panels meet without gaps. Off: the sprite's "
                     "true width (gaps where the art doesn't reach the tile edge). Saved for this fence type; affects "
                     "fences drawn from now on")
+    wm.pzss_fence_models = bpy.props.BoolProperty(
+        name="Use 3D models", get=_models_get, set=_models_set,
+        description="On: a panel sprite that has a Viewpoint 3D model is placed as that model (as the game places it). "
+                    "Off: every panel is a flat picture. Saved for this fence type; affects fences drawn from now on")
     wm.pzss_tile_snap = bpy.props.BoolProperty(name="Snap to tiles", default=False, update=_snap_changed)
     _PREVIEWS["main"] = bpy.utils.previews.new()
 

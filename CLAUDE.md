@@ -29,6 +29,11 @@ details, server names, local paths, or images of players' characters in it.
   Blender 5.2 per-library import methods are LINK/APPEND/PACK only (no APPEND_REUSE): the library uses APPEND.
   Binary vehicle FBX (89 of 242, e.g. all vans) come through Blender's importer with scale 0.0254: reset to identity.
   Library FORMAT 2: older vehicle entries are rebuilt.
+- 0.3.1: fence panels whose sprite has a Viewpoint model are placed as that model (`rules._model_matrix`: tile on the
+  line's n/w side, quarter turn when the model is for the other edge, mid-tile panels on the line itself); switch
+  `models` per type (`_models` in fence_types.json, panel "Use 3D models"). Of fencing_01, only posts have models
+  (0, 7, 13, 19, 29, 37, 43, 61, 69, 74, 107, 123); real panel models: fencing_damaged/burnt, fixtures_railings_01,
+  walls_exterior_wooden (~85).
 - Planned: in-game area import (export mod is a separate PZ mod project) + Convert to 3D (Viewpoint models mod covers
   10,235 sprites, no roofs/doors/windows).
 - Character keys are de-duplicated (`Mell_2`) and `source`/`players`/`roles`/`looks_summary` are reserved (0.3.0).

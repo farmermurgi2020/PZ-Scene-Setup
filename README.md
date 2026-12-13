@@ -77,6 +77,10 @@ Vegetation, Floors, Vehicles, ...). Drag pieces from there into any scene.
   starting each run; add `:n` or `:w` to choose the sprite's north or west edge), an optional pole, an optional 4-tile
   gate, and whether to **stretch** the art to fill the tile (on: no gaps; off: the sprite's true width). Types are
   saved in the library folder, so every project has them; **-** removes one.
+- **Use 3D models** (on by default, saved per fence type): a panel whose sprite has a 3D model in the
+  *3D models for Viewpoint* mod is placed as that model, standing on the fence line as the game places it, instead of
+  a flat picture (about 85 panels have one: damaged and burnt fences, railings, wooden walls). Off: every panel is flat.
+  The built-in chain-link and razor wire panels have no model, so they stay flat either way (their poles are 3D).
 - **Snap to tiles:** moving snaps to whole metres (1 tile = 1 m) and turning to 90 degrees.
 
 ### Dedicated servers (SFTP)

@@ -23,7 +23,8 @@ GATE_TILES = 4
 # A fence type: label; panel pattern along X (east-west runs) and along Y (north-south runs) as "sprite:side" tokens
 # (side n or w = which edge of the sprite's tile is flattened; leave it out to guess), the first panel starting every
 # run; an optional pole sprite every N tiles; gate_x / gate_y = the 4 gate tiles in world order; stretch = fill the
-# tile (else true width); strip_pole = cut a thin pole out of the panel art (the 3D pole replaces it).
+# tile (else true width); strip_pole = cut a thin pole out of the panel art (the 3D pole replaces it); models = a panel
+# sprite that has a Viewpoint 3D model is placed as that model, not as a flat picture (default on).
 FENCES = {
     "CHAIN": {"label": "Chain-link", "x": ["fencing_01_56:n"], "y": ["fencing_01_58:w"],
               "pole": "fencing_01_61", "every": 2, "stretch": True, "strip_pole": True,
@@ -53,15 +54,20 @@ def custom_types():
 def fence_types():
     out = {k: dict(v) for k, v in FENCES.items()}
     out.update(custom_types())
-    for k, v in _load().get("_stretch", {}).items():        # the panel's Stretch switch, per type
-        if k in out:
-            out[k]["stretch"] = bool(v)
+    for sw in ("stretch", "models"):                         # the panel's switches, per type
+        for k, v in _load().get("_" + sw, {}).items():
+            if k in out:
+                out[k][sw] = bool(v)
     return out
 
 
 def set_stretch(kind, on):
+    set_switch(kind, "stretch", on)
+
+
+def set_switch(kind, switch, on):
     d = _load()
-    d.setdefault("_stretch", {})[kind] = bool(on)
+    d.setdefault("_" + switch, {})[kind] = bool(on)
     with open(_custom_path() + ".tmp", "w", encoding="utf-8") as f:
         json.dump(d, f, indent=1)
     os.replace(_custom_path() + ".tmp", _custom_path())
@@ -149,20 +155,94 @@ def _touching(poles, tiles):
     return [p for p in poles if (round(p[0], 3), round(p[1], 3)) in ends]
 
 
+def _has_model(C, token):
+    return bool(C.vs_dir) and convert.method_for(C, token.partition(":")[0]) == "model"
+
+
+def _take_mesh(sprite, coll, exact=False):
+    """The library piece's mesh (a copy, placed as the game places the sprite on its tile, tile centre = origin); the
+    temporary object is removed."""
+    src = service.piece(sprite, coll, exact=exact)
+    me = src.data.copy()
+    me.transform(src.matrix_world)
+    src_me = src.data
+    bpy.data.objects.remove(src, do_unlink=True)
+    if src_me.users == 0:
+        bpy.data.meshes.remove(src_me)
+    return me
+
+
+def _merge(bm, me, pm, matrices):
+    """Copy mesh pm into bmesh bm once per matrix, with its materials appended to me; pm is removed."""
+    import bmesh
+    base = len(me.materials)
+    for m in pm.materials:
+        me.materials.append(m)
+    uv = bm.loops.layers.uv.active or bm.loops.layers.uv.new("UVMap")
+    pb = bmesh.new()
+    pb.from_mesh(pm)
+    puv = pb.loops.layers.uv.active
+    for mat in matrices:
+        vmap = {v: bm.verts.new(mat @ v.co) for v in pb.verts}
+        for f in pb.faces:
+            try:
+                nf = bm.faces.new([vmap[v] for v in f.verts])
+            except ValueError:
+                continue
+            nf.material_index = base + f.material_index
+            nf.smooth = f.smooth
+            if puv is not None:
+                for l_new, l_old in zip(nf.loops, f.loops):
+                    l_new[uv].uv = l_old[puv].uv
+    pb.free()
+    bpy.data.meshes.remove(pm)
+
+
+def _extent(me):
+    xs = [v.co.x for v in me.vertices] or [0.0]
+    ys = [v.co.y for v in me.vertices] or [0.0]
+    return min(xs), max(xs), min(ys), max(ys)
+
+
+def _model_matrix(pm, side, x0, y0, x1, y1):
+    """Where a tile's 3D model goes: its tile is the one whose north (n) or west (w) edge is the fence line; a model
+    made for the other edge is turned a quarter so it stands on the line."""
+    along_x = abs(x1 - x0) >= abs(y1 - y0)
+    if side not in ("n", "w"):                       # guess from the model: long in X = a north-edge piece
+        ax, bx, ay, by = _extent(pm)
+        side = "n" if (bx - ax) >= (by - ay) else "w"
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    ax, bx, ay, by = _extent(pm)
+    if along_x:
+        turn = 0.0 if side == "n" else -math.pi / 2  # west edge (x=-0.5) -> north edge (y=+0.5)
+        mid = (ay + by) / 2 if side == "n" else -(ax + bx) / 2
+        centre = (cx, cy if abs(mid) < 0.2 else cy - 0.5, 0)     # a mid-tile panel stands on the line itself
+    else:
+        turn = 0.0 if side == "w" else math.pi / 2   # north edge (y=+0.5) -> west edge (x=-0.5)
+        mid = (ax + bx) / 2 if side == "w" else -(ay + by) / 2
+        centre = (cx if abs(mid) < 0.2 else cx + 0.5, cy, 0)
+    return Matrix.Translation(centre) @ Matrix.Rotation(turn, 4, 'Z')
+
+
 def _fill_mesh(me, tiles, poles, t, coll):
-    """Panels (one quad per tile) and the pole geometry, in the object's own space."""
+    """Panels (one quad per tile, or the sprite's own 3D model) and the pole geometry, in the object's own space."""
     import bmesh
     C = service.ctx()
     h = sprites.WALL_M
     tokens = list(dict.fromkeys(tl[4] for tl in tiles))
     gate_of = {tl[4]: tl[5] for tl in tiles}
-    panels = {k: _panel(C, k, t, gate_of[k]) for k in tokens}
+    use_models = bool(t.get("models", True))
+    model_toks = [k for k in tokens if use_models and _has_model(C, k)]
+    flat_toks = [k for k in tokens if k not in model_toks]
+    panels = {k: _panel(C, k, t, gate_of[k]) for k in flat_toks}
     me.clear_geometry()
     me.materials.clear()
-    for k in tokens:
+    for k in flat_toks:
         me.materials.append(panels[k][0])
     verts, faces, uvs, fm = [], [], [], []
     for n, (x0, y0, x1, y1, tok, gate) in enumerate(tiles):
+        if tok in model_toks:
+            continue
         _, el, er = panels[tok]
         a, b = Vector((x0, y0, 0)), Vector((x1, y1, 0))
         d = (b - a).normalized()
@@ -172,43 +252,22 @@ def _fill_mesh(me, tiles, poles, t, coll):
         verts += [tuple(a), tuple(b), (b.x, b.y, h), (a.x, a.y, h)]
         faces.append((k, k + 1, k + 2, k + 3))
         uvs += [(0, 0), (1, 0), (1, 1), (0, 1)]
-        fm.append(tokens.index(tok))
-    tmp = convert._mesh("pzss_tmp", verts, faces, uvs, [panels[k][0] for k in tokens], face_mat=fm)
+        fm.append(flat_toks.index(tok))
+    tmp = convert._mesh("pzss_tmp", verts, faces, uvs, [panels[k][0] for k in flat_toks], face_mat=fm)
     bm = bmesh.new()
     bm.from_mesh(tmp)
     bpy.data.meshes.remove(tmp)
+    for tok in model_toks:                                   # the game's own 3D model, one per tile
+        sprite, _, side = tok.partition(":")
+        pm = _take_mesh(sprite, coll, exact=True)
+        mats = [_model_matrix(pm, side, x0, y0, x1, y1) for x0, y0, x1, y1, tk, _g in tiles if tk == tok]
+        _merge(bm, me, pm, mats)
     pole_sprite = t.get("pole")
     if pole_sprite and poles:
-        src = service.piece(pole_sprite, coll)             # the game's own pole (library / Viewpoint 3D model)
-        c = sum((Vector(co[:2]) for co in src.bound_box), Vector((0, 0))) / 8   # the model sits off the tile centre
-        pm = src.data.copy()
-        pm.transform(Matrix.Translation((-c.x, -c.y, 0)))
-        src_me = src.data
-        bpy.data.objects.remove(src, do_unlink=True)
-        if src_me.users == 0:
-            bpy.data.meshes.remove(src_me)
-        base = len(me.materials)
-        for m in pm.materials:
-            me.materials.append(m)
-        uv = bm.loops.layers.uv.active or bm.loops.layers.uv.new("UVMap")
-        pb = bmesh.new()
-        pb.from_mesh(pm)
-        puv = pb.loops.layers.uv.active
-        for x, y in poles:                                  # merged in: one object, deleted as one
-            p = Vector((x, y, 0))
-            vmap = {v: bm.verts.new(v.co + p) for v in pb.verts}
-            for f in pb.faces:
-                try:
-                    nf = bm.faces.new([vmap[v] for v in f.verts])
-                except ValueError:
-                    continue
-                nf.material_index = base + f.material_index
-                nf.smooth = f.smooth
-                if puv is not None:
-                    for l_new, l_old in zip(nf.loops, f.loops):
-                        l_new[uv].uv = l_old[puv].uv
-        pb.free()
-        bpy.data.meshes.remove(pm)
+        pm = _take_mesh(pole_sprite, coll)                   # the game's own pole (library / Viewpoint 3D model)
+        ax, bx, ay, by = _extent(pm)                         # the model sits off the tile centre
+        cx, cy = (ax + bx) / 2, (ay + by) / 2
+        _merge(bm, me, pm, [Matrix.Translation((x - cx, y - cy, 0)) for x, y in poles])   # one object, deleted as one
     bm.to_mesh(me)
     bm.free()
     me.update()
