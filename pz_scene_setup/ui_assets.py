@@ -1,6 +1,7 @@
 """Panels "Asset library" and "Assembly rules" in the PZ Scene Setup tab."""
 import bpy
 import bpy.utils.previews
+from mathutils import Vector
 
 from . import convert, rules, service, starter, viewpoint
 
@@ -198,46 +199,162 @@ class PZSS_OT_library_refresh(bpy.types.Operator):
 
 # ---------------------------------------------------------------- assembly rules
 
-class PZSS_OT_fence(bpy.types.Operator):
-    """New: a fence line at the 3D cursor (Tab, then extrude with E to draw the run). Gate: mark the selected edges as a
-gate (no panel). Build: panels, a pole every 2 tiles as in-game, poles at corners, ends and gate sides"""
-    bl_idname = "pzss.fence"
-    bl_label = "Fence"
-    bl_options = {'REGISTER', 'UNDO'}
-    action: bpy.props.EnumProperty(items=[("NEW", "New", ""), ("GATE", "Gate", ""), ("BUILD", "Build", "")])
+def _ground_point(context, event, z):
+    """The point under the mouse on the ground plane z, snapped to the nearest tile corner (grid line crossing)."""
+    from bpy_extras import view3d_utils
+    region, rv3d = context.region, context.region_data
+    co = (event.mouse_region_x, event.mouse_region_y)
+    o = view3d_utils.region_2d_to_origin_3d(region, rv3d, co)
+    d = view3d_utils.region_2d_to_vector_3d(region, rv3d, co)
+    if abs(d.z) < 1e-6:
+        return None
+    t = (z - o.z) / d.z
+    if t < 0 and rv3d.is_perspective:
+        return None
+    p = o + d * t
+    return Vector((round(p.x), round(p.y), z))
 
-    def execute(self, context):
-        wm = context.window_manager
-        if self.action == "NEW":
-            ob = rules.new_line(context, wm.pzss_fence_kind)
+
+def _axis_end(a, p):
+    """Fences run along the grid: keep the longer of the two directions."""
+    return Vector((p.x, a.y, a.z)) if abs(p.x - a.x) >= abs(p.y - a.y) else Vector((a.x, p.y, a.z))
+
+
+class PZSS_OT_fence_draw(bpy.types.Operator):
+    """Draw a fence on the tile grid: click the start, click the end of each run (Shift+click = gate), Backspace
+undoes a run, Enter or right-click finishes, Esc cancels. The fence is one object (delete it to remove it all)"""
+    bl_idname = "pzss.fence_draw"
+    bl_label = "Draw fence"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def invoke(self, context, event):
+        if context.area is None or context.area.type != 'VIEW_3D':
+            self.report({'ERROR'}, "Use it from the 3D view's sidebar"); return {'CANCELLED'}
+        self.kind = context.window_manager.pzss_fence_kind
+        self.z = context.scene.cursor.location.z
+        self.points, self.gates, self.hover = [], [], None
+        self._handle = bpy.types.SpaceView3D.draw_handler_add(self._draw, (), 'WINDOW', 'POST_VIEW')
+        context.window_manager.modal_handler_add(self)
+        context.window.cursor_modal_set('CROSSHAIR')
+        self._header(context)
+        return {'RUNNING_MODAL'}
+
+    def _segments(self):
+        segs = [(self.points[i], self.points[i + 1], self.gates[i]) for i in range(len(self.points) - 1)]
+        return [s for s in segs if (s[1] - s[0]).length > 0.5]
+
+    def _header(self, context):
+        runs = self._segments()
+        tiles = int(sum((b - a).length for a, b, _ in runs))
+        cur = ""
+        if self.points and self.hover is not None:
+            cur = f"  |  this run: {int((_axis_end(self.points[-1], self.hover) - self.points[-1]).length)} tiles"
+        step = "Click the start point" if not self.points else "Click the end (Shift = gate)"
+        context.area.header_text_set(f"Draw {rules.FENCES[self.kind][0]} fence: {step}  |  Backspace: undo run  |  "
+                                     f"Enter / right-click: finish  |  Esc: cancel  |  {len(runs)} run(s), {tiles} tiles{cur}")
+
+    def _draw(self):
+        import gpu
+        from gpu_extras.batch import batch_for_shader
+        sh = gpu.shader.from_builtin('UNIFORM_COLOR')
+        gpu.state.blend_set('ALPHA')
+        gpu.state.depth_test_set('NONE')
+        z = self.z + 0.01
+
+        def tiles_along(a, b, col):
+            tris = []
+            d = b - a
+            n = int(round(d.length))
+            if n == 0:
+                return
+            ux, uy = (1 if d.x > 0 else -1 if d.x < 0 else 0), (1 if d.y > 0 else -1 if d.y < 0 else 0)
+            for i in range(n):                         # the squares on both sides of the run
+                x0, y0 = a.x + ux * i, a.y + uy * i
+                for side in (-1, 0):
+                    if ux:
+                        xa, xb, ya, yb = min(x0, x0 + ux), max(x0, x0 + ux), a.y + side, a.y + side + 1
+                    else:
+                        xa, xb, ya, yb = a.x + side, a.x + side + 1, min(y0, y0 + uy), max(y0, y0 + uy)
+                    tris += [(xa, ya, z), (xb, ya, z), (xb, yb, z), (xa, ya, z), (xb, yb, z), (xa, yb, z)]
+            sh.uniform_float("color", col)
+            batch_for_shader(sh, 'TRIS', {"pos": tris}).draw(sh)
+
+        def bar(a, b, col, w=0.06):
+            d = (b - a)
+            if d.length < 1e-6:
+                return
+            n = Vector((-d.y, d.x, 0)).normalized() * w
+            q = [a + n, b + n, b - n, a - n]
+            tris = [tuple(v[:2]) + (z + 0.005,) for v in (q[0], q[1], q[2], q[0], q[2], q[3])]
+            sh.uniform_float("color", col)
+            batch_for_shader(sh, 'TRIS', {"pos": tris}).draw(sh)
+
+        for a, b, gate in self._segments():
+            tiles_along(a, b, (0.2, 0.6, 1.0, 0.18))
+            bar(a, b, (1.0, 0.75, 0.1, 0.9) if gate else (0.2, 0.8, 1.0, 0.95))
+        if self.points and self.hover is not None:
+            a = self.points[-1]
+            b = _axis_end(a, self.hover)
+            tiles_along(a, b, (1.0, 1.0, 1.0, 0.15))
+            bar(a, b, (1.0, 1.0, 1.0, 0.7))
+        if self.hover is not None:                     # the grid point under the mouse
+            p = self.hover if not self.points else _axis_end(self.points[-1], self.hover)
+            bar(p - Vector((0.15, 0, 0)), p + Vector((0.15, 0, 0)), (1, 1, 1, 1), 0.15)
+        gpu.state.blend_set('NONE')
+
+    def _end(self, context):
+        bpy.types.SpaceView3D.draw_handler_remove(self._handle, 'WINDOW')
+        context.window.cursor_modal_restore()
+        context.area.header_text_set(None)
+        context.area.tag_redraw()
+
+    def modal(self, context, event):
+        context.area.tag_redraw()
+        if event.type in {'MIDDLEMOUSE', 'WHEELUPMOUSE', 'WHEELDOWNMOUSE', 'TRACKPADPAN', 'TRACKPADZOOM'} or \
+                event.type.startswith('NDOF') or (event.type.startswith('NUMPAD_') and event.value == 'PRESS'):
+            return {'PASS_THROUGH'}
+        if event.type == 'MOUSEMOVE':
+            self.hover = _ground_point(context, event, self.z)
+            self._header(context)
+            return {'RUNNING_MODAL'}
+        if event.type == 'LEFTMOUSE' and event.value == 'PRESS':
+            p = _ground_point(context, event, self.z)
+            if p is None:
+                return {'RUNNING_MODAL'}
+            if not self.points:
+                self.points.append(p)
+            else:
+                e = _axis_end(self.points[-1], p)
+                if (e - self.points[-1]).length > 0.5:
+                    self.points.append(e)
+                    self.gates.append(event.shift)
+            self._header(context)
+            return {'RUNNING_MODAL'}
+        if event.type == 'BACK_SPACE' and event.value == 'PRESS':
+            if self.points:
+                self.points.pop()
+                if self.gates:
+                    self.gates.pop()
+            self._header(context)
+            return {'RUNNING_MODAL'}
+        if event.type == 'ESC' and event.value == 'PRESS':
+            self._end(context)
+            return {'CANCELLED'}
+        if event.type in {'RET', 'NUMPAD_ENTER', 'RIGHTMOUSE'} and event.value == 'PRESS':
+            self._end(context)
+            segs = self._segments()
+            if not segs:
+                return {'CANCELLED'}
+            try:
+                ob, panels, poles = rules.build_fence(segs, self.kind, _target_coll(context))
+            except Exception as err:
+                self.report({'ERROR'}, str(err)); return {'CANCELLED'}
             for o in context.selected_objects:
                 o.select_set(False)
             ob.select_set(True); context.view_layer.objects.active = ob
-            _status("Fence line added: Tab into edit mode and extrude with E (hold Ctrl to snap to whole tiles)")
+            _status(f"{ob.name}: {len(segs)} run(s), {panels} panel run(s), {poles} pole(s). Delete it to remove it all")
             return {'FINISHED'}
-        ob = context.active_object
-        if not ob or "pz_fence" not in ob:
-            self.report({'ERROR'}, "Select a fence line first"); return {'CANCELLED'}
-        if self.action == "GATE":
-            was_edit = ob.mode == 'EDIT'
-            if was_edit:
-                bpy.ops.object.mode_set(mode='OBJECT')
-            attr = ob.data.attributes.get(rules.GATE_ATTR) or ob.data.attributes.new(rules.GATE_ATTR, 'BOOLEAN', 'EDGE')
-            sel = [e.index for e in ob.data.edges if e.select]
-            for i in sel:
-                attr.data[i].value = not attr.data[i].value
-            if was_edit:
-                bpy.ops.object.mode_set(mode='EDIT')
-            _status(f"{len(sel)} edge(s) switched gate on/off" if sel else "Select edges in edit mode first")
-            return {'FINISHED'}
-        if ob.mode == 'EDIT':
-            bpy.ops.object.mode_set(mode='OBJECT')
-        try:
-            coll, panels, poles = rules.build_fence(ob)
-        except Exception as err:
-            self.report({'ERROR'}, str(err)); return {'CANCELLED'}
-        _status(f"Fence built in {coll.name}: {panels} panel(s), {poles} pole(s). The line is hidden; unhide it to edit")
-        return {'FINISHED'}
+        return {'RUNNING_MODAL'}
 
 
 class PZSS_OT_merge(bpy.types.Operator):
@@ -321,22 +438,17 @@ class PZSS_PT_rules(bpy.types.Panel):
         wm, lay = context.window_manager, self.layout
         lay.prop(wm, "pzss_tile_snap", text="Snap to tiles (1 m, 90 degree turns)", icon='SNAP_GRID')
         box = lay.box()
-        box.label(text="Fence run: draw a path, get a fence", icon='MOD_LATTICE')
+        box.label(text="Fence", icon='MOD_LATTICE')
         box.prop(wm, "pzss_fence_kind", text="")
-        row = box.row(align=True)
-        row.operator("pzss.fence", text="New line", icon='ADD').action = "NEW"
-        row.operator("pzss.fence", text="Gate", icon='UNLINKED').action = "GATE"
-        row.operator("pzss.fence", text="Build", icon='CHECKMARK').action = "BUILD"
+        box.operator("pzss.fence_draw", icon='GREASEPENCIL')
         col = box.column(align=True)
-        col.label(text="1. New line at the 3D cursor")
-        col.label(text="2. Tab, select the end point, E then X or Y")
-        col.label(text="    (hold Ctrl for whole tiles); repeat")
-        col.label(text="3. Gate: select edges, press Gate")
-        col.label(text="4. Build (again after any change)")
+        col.label(text="Click start, click end of each run")
+        col.label(text="Shift+click: gate  |  Backspace: undo")
+        col.label(text="Enter / right-click: done  |  Esc: cancel")
 
 
 CLASSES = (PZSS_AssetHit, PZSS_UL_assets, PZSS_OT_asset, PZSS_OT_vehicle, PZSS_OT_starter, PZSS_OT_library_refresh,
-           PZSS_OT_fence, PZSS_OT_merge, PZSS_PT_assets, PZSS_PT_rules)
+           PZSS_OT_fence_draw, PZSS_OT_merge, PZSS_PT_assets, PZSS_PT_rules)
 WM_PROPS = ("pzss_assets", "pzss_asset_index", "pzss_asset_search", "pzss_asset_status", "pzss_vehicle",
             "pzss_vehicle_skin", "pzss_fence_kind", "pzss_tile_snap")
 
@@ -352,7 +464,7 @@ def register():
     wm.pzss_asset_status = bpy.props.StringProperty()
     wm.pzss_vehicle = bpy.props.EnumProperty(name="Vehicle", items=_veh_items)
     wm.pzss_vehicle_skin = bpy.props.EnumProperty(name="Skin", items=_skin_items)
-    wm.pzss_fence_kind = bpy.props.EnumProperty(name="Fence", items=[(k, v[0], f"{v[1]}, pole every {v[3]} tiles")
+    wm.pzss_fence_kind = bpy.props.EnumProperty(name="Fence", items=[(k, v[0], f"{v[1]}, " + (f"pole every {v[3]} tiles" if v[2] else "posts built into each panel"))
                                                                      for k, v in rules.FENCES.items()])
     wm.pzss_tile_snap = bpy.props.BoolProperty(name="Snap to tiles", default=False, update=_snap_changed)
     _PREVIEWS["main"] = bpy.utils.previews.new()

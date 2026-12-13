@@ -8,8 +8,8 @@ skin, hair and beard with their colours, and every worn item with its texture, t
 the add-on reads the save's or server's mod list and loads models and textures in the game's own order.
 
 It also keeps a **PZ asset library** of game and mod pieces (props, fences, floors, vehicles) in Blender's own Asset
-Browser, and has **assembly rules** that put pieces together the way the game does (fence runs with a pole every 2
-tiles, snapping to whole tiles).
+Browser, and has **assembly rules** that put pieces together the way the game does (draw a fence on the tile grid,
+snapping to whole tiles).
 
 **Planned:** importing an area picked in-game as a full 3D scene.
 
@@ -64,11 +64,12 @@ Vegetation, Floors, Vehicles, ...). Drag pieces from there into any scene.
 
 ### Assembly rules
 
-- **Fence run** (draw a path, get a fence): *New line* adds a short line at the 3D cursor. Tab into edit mode, select
-  the end point and extrude with E then X or Y (hold Ctrl for whole tiles); repeat for each run. *Gate* marks the
-  selected edges as an opening. *Build* puts up the panels and the game's own fence pole at the ends, corners and gate
-  sides and every 2 tiles along each run, as in-game. The line is laid flat on the ground. Edit the line and build
-  again to change it.
+- **Draw fence** (like building walls in The Sims): pick the fence type, press *Draw fence*, click a start point on
+  the tile grid and click the end of each run; the run and the tiles it borders are highlighted while you move. Runs
+  follow the grid lines, as the game's fences stand on tile edges. Shift+click makes a run a gate (no panel),
+  Backspace undoes the last run, Enter or right-click finishes, Esc cancels. Chain-link gets the game's pole at the
+  ends, corners and gate sides and every 2 tiles; the military razor-wire fence has its posts built into each panel.
+  Each fence is one object: delete it to remove it all.
 - **Snap to tiles:** moving snaps to whole metres (1 tile = 1 m) and turning to 90 degrees.
 
 ### Dedicated servers (SFTP)
