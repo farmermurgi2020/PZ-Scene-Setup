@@ -152,4 +152,4 @@ def looks(folder, keys, game_dir, workshop_dir, log):
     log("finding model and texture files (game + mods; takes a few seconds)")
     res, missing_mods = resolve_cast.resolve_all(folder, mods, set(keys), log=lambda m: log(m.replace("[resolve] ", "")))
     return {"folder": folder, "resolved": {k: os.path.join(folder, k + ".resolved.json") for k in res},
-            "counts": res, "missingMods": missing_mods}
+            "counts": res, "missingMods": missing_mods, "unreadable": [k for k in keys if k not in res]}

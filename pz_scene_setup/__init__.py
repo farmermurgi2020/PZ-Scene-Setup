@@ -374,6 +374,8 @@ def _build_all(res):
     msg = f"Build: {len(built)} built" + (f": {', '.join(built)}" if built else "")
     if skipped:
         msg += f"; already in scene, skipped: {', '.join(skipped)}"
+    if res.get("unreadable"):
+        msg += f"; could not read the save data of: {', '.join(res['unreadable'])}"
     if res.get("missingMods"):
         msg += f"; mods not downloaded: {', '.join(res['missingMods'][:5])}"
     wm.pzss_status = msg

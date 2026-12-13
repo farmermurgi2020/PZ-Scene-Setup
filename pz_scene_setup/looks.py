@@ -171,8 +171,7 @@ def find_worn(data, start, n_items):
     return best or []
 
 
-def parse_player(data, char_name):
-    forename = char_name.split(" ")[0].encode()
+def _find_desc(data, forename):
     key = struct.pack(">h", len(forename)) + forename
     pos = data.find(key)
     while pos >= 4:
@@ -180,10 +179,22 @@ def parse_player(data, char_name):
             b = Buf(data, pos - 4)
             desc = read_desc(b)
             if desc["voice"] and desc["voice"].startswith("Voice"):
-                break
+                return desc, b
         except Exception:
             pass
         pos = data.find(key, pos + 1)
+    return None
+
+
+def parse_player(data, char_name):
+    """The descriptor is found by the forename. A forename can hold spaces ("Farm Er" + "Murgi", 2026-12-13), so every
+    split of the full name is tried, longest forename first."""
+    words = char_name.strip().split(" ")
+    for k in range(len(words), 0, -1):
+        hit = _find_desc(data, " ".join(words[:k]).encode())
+        if hit:
+            desc, b = hit
+            break
     else:
         raise ValueError("descriptor not found")
     visual = read_human_visual(b)
