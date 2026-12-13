@@ -18,7 +18,9 @@ details, server names, local paths, or images of players' characters in it.
   piece + index.json + catalogs; registered as "PZ Assets", APPEND_REUSE), `service` (shared state; `piece()` adds to
   the library first = auto-grow), `rules` (`build_fence(segments, kind, coll)` -> ONE object, pole mesh merged in; drawn with the modal
   `pzss.fence_draw` on grid lines; fence types = panel patterns per direction ("sprite:side" tokens, picked by world tile parity,
-  panels read west->east / south->north), razor = 88n,89n / 90w,91w (two-tile section, no poles); custom types in
+  panels read west->east / south->north), razor = 89n,88n / 90w,91w (post panel first; pattern restarts per run), gates = 4-tile DoubleDoor 1-4 from
+  newtiledefinitions.tiles.txt (wire gate x 66,67,74,75 / y 72,73,64,65); a fence object stores pz_tiles/pz_poles
+  so `cut()` can Separate/Delete; `sprites.panel` = stretch, strip_pole (chain-link art pole + cap), coil overhang; custom types in
   `<library>/fence_types.json`; panels cropped with `crop_columns(body=True)` (coil/foot ignored); `safe_collection` = never a CH_/FENCE_
   collection, else "PZ Set"; tile snap), `shapes` (same piece = same shape after move + quarter turns and mean texture
   colour within 0.08; library aliases {"alias","turn","move"}; `piece(exact=True)` places an alias as the game does),

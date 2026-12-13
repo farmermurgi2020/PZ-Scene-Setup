@@ -64,16 +64,19 @@ Vegetation, Floors, Vehicles, ...). Drag pieces from there into any scene.
 
 ### Assembly rules
 
-- **Draw fence** (like building walls in The Sims): pick the fence type, press *Draw fence*, click a start point on
-  the tile grid and click the end of each run; the run and the tiles it borders are highlighted while you move. Runs
-  follow the grid lines, as the game's fences stand on tile edges. Shift+click makes a run a gate (no panel),
-  Backspace undoes the last run, Enter or right-click finishes, Esc cancels. Chain-link gets the game's pole at the
-  ends, corners and gate sides and every 2 tiles; the military razor-wire fence repeats the game's two-tile section
-  (posts in the panels, a continuous coil on top). Each fence is one object: delete it to remove it all.
-- **Your own fence and wall types:** select pieces in the scene (or pick one in the search) and press **+** next to
-  the fence type. Give the panels along X and Y (sprite names, repeated tile by tile; add `:n` or `:w` to choose the
-  sprite's north or west edge) and an optional pole sprite. Types are saved in the library folder, so every project
-  has them; **-** removes one.
+- **Fence tool** (like building walls in The Sims): pick the fence type, press **Draw**, click a start point on the
+  tile grid and click the end of each run; the run and the tiles it borders are highlighted while you move. Runs
+  follow the grid lines, as the game's fences stand on tile edges. Press **G** and the next piece is the game's 4-tile
+  double gate. Backspace undoes, Enter or right-click finishes, Esc cancels. Every run starts with the pattern's first
+  panel (razor wire: the panel with the post). Chain-link gets the game's pole at the ends, corners and gate sides and
+  every 2 tiles; razor wire repeats the game's two-tile section with a continuous coil. Each fence is one object.
+- **Separate / Delete:** click both ends of a stretch of an existing fence to split it off as its own object or to
+  remove it (repeat for more stretches; Enter when done).
+- **Your own fence and wall types:** select pieces from the library in the scene (or pick one in the search) and press
+  **+** next to the fence type. Give the panels along X and Y (sprite names, repeated tile by tile, the first one
+  starting each run; add `:n` or `:w` to choose the sprite's north or west edge), an optional pole, an optional 4-tile
+  gate, and whether to **stretch** the art to fill the tile (on: no gaps; off: the sprite's true width). Types are
+  saved in the library folder, so every project has them; **-** removes one.
 - **Snap to tiles:** moving snaps to whole metres (1 tile = 1 m) and turning to 90 degrees.
 
 ### Dedicated servers (SFTP)
