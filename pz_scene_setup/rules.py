@@ -39,21 +39,36 @@ def _custom_path():
     return os.path.join(service.lib().root, CUSTOM_FILE)
 
 
-def custom_types():
+def _load():
     try:
         return json.load(open(_custom_path(), encoding="utf-8"))
     except (OSError, ValueError):
         return {}
 
 
+def custom_types():
+    return {k: v for k, v in _load().items() if not k.startswith("_")}
+
+
 def fence_types():
-    out = dict(FENCES)
+    out = {k: dict(v) for k, v in FENCES.items()}
     out.update(custom_types())
+    for k, v in _load().get("_stretch", {}).items():        # the panel's Stretch switch, per type
+        if k in out:
+            out[k]["stretch"] = bool(v)
     return out
 
 
+def set_stretch(kind, on):
+    d = _load()
+    d.setdefault("_stretch", {})[kind] = bool(on)
+    with open(_custom_path() + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(d, f, indent=1)
+    os.replace(_custom_path() + ".tmp", _custom_path())
+
+
 def save_custom(key, data):
-    d = custom_types()
+    d = _load()
     d[key] = data
     with open(_custom_path() + ".tmp", "w", encoding="utf-8") as f:
         json.dump(d, f, indent=1)
@@ -61,7 +76,7 @@ def save_custom(key, data):
 
 
 def remove_custom(key):
-    d = custom_types()
+    d = _load()
     if d.pop(key, None) is not None:
         with open(_custom_path(), "w", encoding="utf-8") as f:
             json.dump(d, f, indent=1)

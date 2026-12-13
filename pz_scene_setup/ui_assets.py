@@ -413,6 +413,17 @@ Enter or right-click finishes, Esc cancels"""
         return {'RUNNING_MODAL'}
 
 
+def _stretch_get(self):
+    try:
+        return bool(rules.fence_types().get(self.pzss_fence_kind, {}).get("stretch", True))
+    except Exception:
+        return True
+
+
+def _stretch_set(self, value):
+    rules.set_stretch(self.pzss_fence_kind, value)
+
+
 _FENCE_ITEMS = []
 
 
@@ -608,6 +619,7 @@ class PZSS_PT_rules(bpy.types.Panel):
         row.prop(wm, "pzss_fence_kind", text="")
         row.operator("pzss.fence_type_add", text="", icon='ADD')
         row.operator("pzss.fence_type_remove", text="", icon='REMOVE')
+        box.prop(wm, "pzss_fence_stretch", icon='FULLSCREEN_ENTER')
         row = box.row(align=True)
         row.operator("pzss.fence_draw", text="Draw", icon='GREASEPENCIL').mode = "DRAW"
         row.operator("pzss.fence_draw", text="Separate", icon='MOD_EDGESPLIT').mode = "SEPARATE"
@@ -622,7 +634,7 @@ class PZSS_PT_rules(bpy.types.Panel):
 CLASSES = (PZSS_AssetHit, PZSS_UL_assets, PZSS_OT_asset, PZSS_OT_vehicle, PZSS_OT_starter, PZSS_OT_library_refresh,
            PZSS_OT_fence_draw, PZSS_OT_fence_type_add, PZSS_OT_fence_type_remove, PZSS_OT_merge, PZSS_PT_assets, PZSS_PT_rules)
 WM_PROPS = ("pzss_assets", "pzss_asset_index", "pzss_asset_search", "pzss_asset_status", "pzss_vehicle",
-            "pzss_vehicle_skin", "pzss_fence_kind", "pzss_tile_snap")
+            "pzss_vehicle_skin", "pzss_fence_kind", "pzss_fence_stretch", "pzss_tile_snap")
 
 
 def register():
@@ -637,6 +649,11 @@ def register():
     wm.pzss_vehicle = bpy.props.EnumProperty(name="Vehicle", items=_veh_items)
     wm.pzss_vehicle_skin = bpy.props.EnumProperty(name="Skin", items=_skin_items)
     wm.pzss_fence_kind = bpy.props.EnumProperty(name="Fence", items=_fence_items)
+    wm.pzss_fence_stretch = bpy.props.BoolProperty(
+        name="Stretch to fill the tile", get=_stretch_get, set=_stretch_set,
+        description="On: the panel art is cropped to fill each tile, so panels meet without gaps. Off: the sprite's "
+                    "true width (gaps where the art doesn't reach the tile edge). Saved for this fence type; affects "
+                    "fences drawn from now on")
     wm.pzss_tile_snap = bpy.props.BoolProperty(name="Snap to tiles", default=False, update=_snap_changed)
     _PREVIEWS["main"] = bpy.utils.previews.new()
 
