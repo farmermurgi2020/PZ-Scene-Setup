@@ -39,6 +39,10 @@ ATTACHED = {"attachedN": "n", "attachedW": "w", "attachedE": "e", "attachedS": "
 FLAT_MODEL_M = 0.06         # a wall-hung 3D model thinner than this is drawn as the game's flat sprite instead
 PUSH_MAX_M = 0.3            # furniture poking through a wall by up to this much is moved back into its tile
 PLANT_TURNS = (0, 60, 120)
+LAMP_W = 12.0               # point light watts per tile of the game's light radius (Light strength scales all lights)
+ROOM_W = 25.0               # ceiling panel watts per square metre of room
+ROOM_RGB = (1.0, 0.92, 0.8)
+INSIDE_KINDS = ("model", "piece", "plant", "stairs", "tree")   # what "Outside only" leaves out on room tiles
 ROOF_TYPES = {"WestRoofB", "WestRoofM", "WestRoofT"}
 FLOOR_FLAGS = {"solidfloor", "FloorOverlay"}
 MAIN_WALL = {"WallN", "WallW", "WallNW", "WallNTrans", "WallWTrans", "DoorWallN", "DoorWallW", "WindowN", "WindowW"}
@@ -102,8 +106,9 @@ def overlay_kind(sprite):
 
 
 class Builder:
-    def __init__(self, data, name, origin, z_from, z_to, log, fix_gaps=True):
+    def __init__(self, data, name, origin, z_from, z_to, log, fix_gaps=True, outside_only=False):
         self.d, self.name, self.log, self.fix = data, name, log, fix_gaps
+        self.outside_only = outside_only
         self.ox, self.oy, self.oz = origin
         self.x1, self.y1 = data["header"]["area"][0], data["header"]["area"][1]
         self.z_from, self.z_to = z_from, z_to
@@ -127,7 +132,7 @@ class Builder:
         self.models, self.posts = [], []
         self._learn_faces()
         self.counts = {k: 0 for k in ("model", "tree", "floor", "roof", "wall", "attached", "overlay", "post",
-                                       "stairs", "piece", "plant", "vehicle", "item", "trim", "gable")}
+                                       "stairs", "piece", "plant", "vehicle", "item", "trim", "gable", "light", "inside")}
         self.skipped = {}
         self.root = bpy.data.collections.new("AREA_" + name)
         bpy.context.scene.collection.children.link(self.root)
@@ -507,11 +512,26 @@ class Builder:
                               "pz_back": back[0] + ":" + back[1] if back else "", "pz_flip": flip})
         if not shadow:
             ob.visible_shadow = False
+            ob["pz_shadow"] = False
         return ob
+
+    def _inside(self, o, kind):
+        """Outside only: furniture, fixtures and room-side decorations on a room's tiles (doors, windows and the
+        walls themselves stay)."""
+        if not self.outside_only or not self.in_room(o["x"], o["y"], o["z"]):
+            return False
+        if kind in INSIDE_KINDS:
+            return True
+        if kind == "edge" and not o["flags"] & MAIN_WALL:
+            return o["object"] not in ("Door", "Window") and not o["type"].startswith(("door", "window"))
+        return False
 
     def add_object(self, o):
         kind = self.classify(o)
         s = o["sprite"]
+        if self._inside(o, kind):
+            self.counts["inside"] += 1
+            return
         extras = list(o["extras"])
         try:
             if kind == "missing":
@@ -597,6 +617,9 @@ class Builder:
             if parent_kind == "floor":
                 self.add_floor(o, sprite)
             elif parent_kind == "edge":
+                if self.outside_only and self.in_room(o["x"], o["y"], o["z"]) and overlay_kind(sprite) == "room":
+                    self.counts["inside"] += 1
+                    return
                 for side in edge_sides(o):
                     self.add_edge(o, sprite, side, "overlay", overlay_kind(sprite), shadow=False)
             elif parent_kind == "plant":
@@ -655,9 +678,106 @@ class Builder:
         self.pushed = self.keep_out_of_walls()
         for it in self.d["items"]:
             if self.z_from <= int(math.floor(it["z"])) <= self.z_to:
+                if self.outside_only and self.in_room(int(it["x"]), int(it["y"]), int(math.floor(it["z"]))):
+                    self.counts["inside"] += 1
+                    continue
                 self.add_item(it)
+        self.add_lights()
         service.save_shape_cache()
         yield None
+
+    # ------------------------------------------------------------ lights
+    def _lamp_height(self, sprite):
+        """Height of a lamp's light above its floor: near the top of what the sprite draws."""
+        if sprite not in self.C.index.sprites:
+            return 1.2
+        img = self.C.index.image(sprite)
+        H, W = img.shape[:2]
+        k = W / 128.0
+        y0 = sprites.bbox(img)[1]
+        top = ((H - W / 2) - y0) / (78.4 * k)
+        return max(0.3, min(top - 0.1, 2 * LEVEL_M))
+
+    def _light(self, name, kind, z, loc, rgb, energy, on, size=None):
+        if kind == "room":
+            ld = bpy.data.lights.new(name, 'AREA')
+            ld.shape = 'RECTANGLE'
+            ld.size, ld.size_y = size
+        else:
+            ld = bpy.data.lights.new(name, 'POINT')
+            ld.shadow_soft_size = 0.08
+        ld.color = rgb
+        ld.energy = energy
+        ob = bpy.data.objects.new(name, ld)
+        ob.location = loc
+        ob["pz_kind"] = "light"
+        ob["pz_light"] = kind
+        ob["pz_energy"] = energy
+        ob["pz_on"] = on
+        ob["pz_level"] = z
+        self.coll(z).objects.link(ob)
+        self.counts["light"] += 1
+        return ob
+
+    @staticmethod
+    def _rects(tiles):
+        """Split a room's tiles into rectangles: runs along x, merged down rows with the same run."""
+        rows = {}
+        for x, y in tiles:
+            rows.setdefault(y, []).append(x)
+        open_, out = {}, []
+        for y in sorted(rows):
+            xs = sorted(rows[y])
+            runs, s = [], xs[0]
+            for a, b in zip(xs, xs[1:] + [None]):
+                if b != a + 1:
+                    runs.append((s, a)); s = b
+            nxt = {}
+            for r in runs:
+                if r in open_ and open_[r][1] == y - 1:
+                    nxt[r] = (open_[r][0], y)
+                else:
+                    nxt[r] = (y, y)
+            for r, (y0, y1) in open_.items():
+                if nxt.get(r, (None,))[0] != y0:
+                    out.append((r[0], y0, r[1], y1))
+            open_ = nxt
+        out += [(r[0], y0, r[1], y1) for r, (y0, y1) in open_.items()]
+        return out
+
+    def add_lights(self):
+        """The game's lights: each room with a light switch gets ceiling panels over its tiles; lamps, porch and
+        street lights a point light where the game puts the light, in its colour, reaching its radius."""
+        flags = {(o["x"], o["y"], o["z"], o["sprite"]): o["flags"] for o in self.d["objects"]}
+        rooms = {}
+        for L in self.d.get("lights", []):
+            if not self.z_from <= L["z"] <= self.z_to:
+                continue
+            on = L["on"] and L["powered"]
+            if L["kind"] == "room":
+                r = rooms.setdefault((L["room"], L["z"]), [False])
+                r[0] = r[0] or on
+                continue
+            x, y, z = L["lx"], L["ly"], L["lz"]
+            loc = self.tile(x, y, z).translation.copy()
+            if (x, y) == (L["x"], L["y"]):          # a wall lamp hangs on its wall
+                f = flags.get((L["x"], L["y"], L["z"], L["sprite"]), set())
+                for flag, (dx, dy) in (("attachedN", (0, 0.4)), ("attachedS", (0, -0.4)), ("attachedW", (-0.4, 0)),
+                                       ("attachedE", (0.4, 0))):
+                    if flag in f:
+                        loc.x += dx; loc.y += dy
+            loc.z += self._lamp_height(L["sprite"])
+            radius = max(L["radius"], 1)
+            ob = self._light("PZL_" + L["sprite"], "lamp", z, loc, L["rgb"], LAMP_W * radius, on)
+            ob.data.use_custom_distance = True
+            ob.data.cutoff_distance = radius
+        for (room, z), (on,) in rooms.items():
+            tiles = [(x, y) for (x, y, zz), r in self.rooms.items() if r == room and zz == z]
+            for x0, y0, x1, y1 in self._rects(tiles):
+                w, h = x1 - x0 + 1, y1 - y0 + 1
+                c = (self.tile(x0, y0, z).translation + self.tile(x1, y1, z).translation) / 2
+                c.z += LEVEL_M - 0.05
+                self._light("PZL_room_" + room.partition("@")[0], "room", z, c, ROOM_RGB, ROOM_W * w * h, on, (w, h))
 
     def add_item(self, it):
         """An item lying in the world, as its 3D model, where and how the game has it."""
@@ -806,7 +926,9 @@ class Builder:
         text = (f"{self.name}: {c['wall']} walls, {c['attached']} doors/windows/fixtures, {c['roof']} roof tiles, "
                 f"{c['floor']} floor tiles, {c['model']} 3D models, {c['tree']} trees, {c['plant']} grass/plant tufts, "
                 f"{c['piece']} other, {c['vehicle']} vehicles, {c['item']} ground items, {c['trim']} roof trim / eaves, "
-                f"{c['gable']} gable ends added")
+                f"{c['gable']} gable ends added, {c['light']} lights")
+        if self.outside_only:
+            text += f"; outside only: {c['inside']} pieces inside rooms left out"
         n = sum(sum(v.values()) for v in self.skipped.values())
         if n:
             text += f"; {n} skipped (see the system console)"
@@ -816,6 +938,8 @@ class Builder:
         lines = [self.summary(), "  also: " + ", ".join(f"{v} {k}" for k, v in self.counts.items())]
         if getattr(self, "pushed", 0):
             lines.append(f"  {self.pushed} 3D models poked through a wall and were moved back into their tile")
+        if "lights" in self.d and not self.d["lights"] and any(o["object"] == "LightSwitch" for o in self.d["objects"]):
+            lines.append("  this export has no light data (mod 0.1.1 or older): export again with mod 0.1.2 for lights")
         if not any("@" in r for r in self.rooms.values() if r):
             lines.append("  this export has old room numbers (mod 0.1.0): rooms next to each other may share wallpaper;"
                          " export again with mod 0.1.1 for exact rooms")
@@ -834,26 +958,96 @@ class Builder:
 CUT_M = 0.4         # cut / lowered walls keep this much height
 
 
-def apply_walls(objects, mode, show_roofs=True, top_floor=31):
-    """Walls FULL / CUT (only walls between the camera and a room, like the game) / DOWN (all), roofs and floors above
-    top_floor hidden. Works on objects the importer tagged."""
+WALLISH = ("edge", "post", "gable")
+RAYS = ("visible_camera", "visible_diffuse", "visible_glossy", "visible_transmission", "visible_volume_scatter")
+
+
+def cut_mesh(full):
+    """The wall piece cut off CUT_M above its foot: same art, its lower part only (not squashed). Shared, cached."""
+    name = full.name + "~cut"
+    me = bpy.data.meshes.get(name)
+    if me and me.get("pz_src") == full.name:
+        return me
+    me = full.copy()
+    me.name = name
+    me["pz_src"] = full.name
+    zs = [v.co.z for v in full.vertices]
+    if not zs:
+        return me
+    lo = min(zs)
+    top = lo + CUT_M
+    for v in me.vertices:
+        v.co.z = min(v.co.z, top)
+    for uvl in me.uv_layers:         # every piece's art runs v = 0 at its foot, in step with the height
+        for li, loop in enumerate(me.loops):
+            z0 = zs[loop.vertex_index]
+            if z0 > top:
+                uvl.data[li].uv[1] *= (top - lo) / (z0 - lo)
+    return me
+
+
+def _set_cut(ob, cut):
+    if cut:
+        if not ob.get("pz_full"):
+            ob["pz_full"] = ob.data.name
+            ob.data = cut_mesh(ob.data)
+    elif ob.get("pz_full"):
+        full = bpy.data.meshes.get(ob["pz_full"])
+        if full:
+            ob.data = full
+        del ob["pz_full"]
+
+
+def full_mesh(ob):
+    """The piece's whole mesh, also while it is cut."""
+    return bpy.data.meshes.get(ob.get("pz_full", "")) or ob.data
+
+
+def _set_hidden(ob, hidden, shade):
+    """Hide a piece. shade: it still casts its shadow (an upper floor or roof taken off the view keeps the rooms below
+    in its shade, like the game), only the camera doesn't see it."""
+    ghost = hidden and shade and ob.type == 'MESH'
+    ob.hide_viewport = hidden and not ghost
+    ob.hide_render = hidden and not ghost
+    for r in RAYS:
+        if hasattr(ob, r):
+            setattr(ob, r, not ghost)
+    if hasattr(ob, "visible_shadow"):
+        ob.visible_shadow = ob.get("pz_shadow", True)
+    ob.hide_select = ghost
+
+
+def apply_walls(objects, mode, show_roofs=True, top_floor=31, shade=True, lights="GAME", strength=1.0):
+    """Walls FULL / CUT (only walls between the camera and a room, like the game) / DOWN (all) on the top floor in
+    view (floors below keep full walls, like the game); floors above top_floor and roofs (Roofs off) taken out of
+    view - with shade they still cast their shadow. Lights: GAME (on and powered in the game) / ALL / NONE.
+    Works on objects the importer tagged."""
+    objects = [ob for ob in objects if ob.get("pz_kind")]
+    levels = [ob.get("pz_level", 0) for ob in objects if ob["pz_kind"] in WALLISH]
+    top = min(top_floor, max(levels)) if levels else top_floor
     n = 0
     for ob in objects:
-        kind = ob.get("pz_kind")
-        if not kind:
+        kind = ob["pz_kind"]
+        lvl = ob.get("pz_level", 0)
+        if kind == "light":
+            on = {"GAME": bool(ob.get("pz_on")), "ALL": True, "NONE": False}.get(lights, True)
+            hide = lvl > top_floor or not on
+            ob.hide_viewport = ob.hide_render = hide
+            ob.data.energy = ob.get("pz_energy", ob.data.energy) * strength
+            n += 1
             continue
-        hidden = ob.get("pz_level", 0) > top_floor or (kind == "roof" and not show_roofs)
-        sz = 1.0
-        if kind in ("edge", "post", "gable"):
+        hidden = lvl > top_floor or (kind == "roof" and not show_roofs)
+        cut = False
+        if kind in WALLISH and lvl == top:
             if mode == "DOWN" or (mode == "CUT" and ob.get("pz_cut")):
                 if ob.get("pz_role") in ("attached", "trim"):
                     hidden = True
                 else:
-                    sz = CUT_M / LEVEL_M
-        ob.hide_viewport = hidden
-        ob.hide_render = hidden
-        if kind in ("edge", "post", "gable"):
-            ob.scale.z = sz
+                    cut = True
+        if kind in WALLISH:
+            ob.scale.z = 1.0            # scenes from before 0.6.2 squashed the walls instead of cutting them
+            _set_cut(ob, cut)
+        _set_hidden(ob, hidden, shade)
         n += 1
     return n
 
@@ -893,6 +1087,7 @@ def fix_walls(objects, sprites_to_fix, all_objects):
         if ob.get("pz_kind") != "edge" or ob.get("pz_fixed") or ob["pz_sprite"] not in sprites_to_fix \
                 or "," in ob["pz_edge"]:            # "," = a corner piece from an import before 0.5.0
             continue
+        _set_cut(ob, False)                 # fix the whole piece; Apply walls cuts it again
         x, y, z = map(int, ob["pz_tile"].split(","))
         side = ob["pz_edge"].split(",")[0]
         main = mains.get(phys(x, y, z, side))
@@ -965,7 +1160,7 @@ def add_to_library(keys, objects):
         if k.startswith(("area:", "tree:")):
             tmp = bpy.data.collections.new("pzss_libsave")
             try:
-                ob = bpy.data.objects.new(k.replace(":", "_")[:60], src.data)
+                ob = bpy.data.objects.new(k.replace(":", "_")[:60], full_mesh(src))
                 tmp.objects.link(ob)
                 sprite = src.get("pz_sprite", "")
                 prev = convert.preview_png(service.ctx(), sprite) if sprite in service.ctx().index.sprites else None

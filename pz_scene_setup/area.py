@@ -82,9 +82,9 @@ def _f(v):
 
 def read(path):
     """Parse an export. Returns dict: header {format, game, map, mods[], area (x1,y1,x2,y2,z1,z2)}, objects [dict],
-    vehicles [dict], items [dict], end (dict or None)."""
+    vehicles [dict], items [dict], lights [dict] (mod 0.1.2+), end (dict or None)."""
     head = {"mods": []}
-    objects, vehicles, items, end = [], [], [], None
+    objects, vehicles, items, lights, end = [], [], [], [], None
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
             p = line.rstrip("\r\n").split("\t")
@@ -103,6 +103,11 @@ def read(path):
                     items.append({"item": p[1], "x": _f(p[2]), "y": _f(p[3]), "z": _f(p[4]),
                                   "rot": _f(p[5]) if len(p) > 5 else 0.0,
                                   "tex": int(p[6]) if len(p) > 6 and p[6].lstrip("-").isdigit() else -1})
+                elif tag == "L" and len(p) >= 16:
+                    lights.append({"x": int(p[1]), "y": int(p[2]), "z": int(p[3]), "sprite": p[4], "on": p[5] == "1",
+                                   "powered": p[6] == "1", "kind": p[7], "rgb": (_f(p[8]), _f(p[9]), _f(p[10])),
+                                   "radius": int(p[11]), "lx": int(p[12]), "ly": int(p[13]), "lz": int(p[14]),
+                                   "room": p[15]})
                 elif tag == "FMGPZ2B":
                     head["format"] = int(p[1])
                 elif tag in ("game", "map"):
@@ -120,4 +125,4 @@ def read(path):
         raise RuntimeError(f"not an area export this add-on can read (format {head.get('format')}, expected {FORMAT})")
     if "area" not in head:
         raise RuntimeError("the export has no area line")
-    return {"header": head, "objects": objects, "vehicles": vehicles, "items": items, "end": end}
+    return {"header": head, "objects": objects, "vehicles": vehicles, "items": items, "lights": lights, "end": end}

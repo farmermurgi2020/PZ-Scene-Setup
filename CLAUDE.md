@@ -90,3 +90,14 @@ details, server names, local paths, or images of players' characters in it.
   left a 6 cm gap at each piece's end. `body_columns` returns None for a body under half the width. Cladding: walls
   whose outside is the face the camera sees count 3x, plain walls 2x over door / window walls; a room without
   wallpaper (a shed) still gets the cladding on its outer faces.
+- 0.6.2 (view + lights): Cutaway / Down cut walls instead of squashing them (`cut_mesh`: a shared `<mesh>~cut` copy
+  clipped CUT_M above the foot, UV v scaled with it; the object keeps `pz_full` = its whole mesh; `full_mesh(ob)` for
+  library saves; Wall fix restores the whole mesh first). Wall modes apply only to the top floor in view (min of Top
+  floor and the highest floor with walls); floors below keep full walls. "Hidden floors still shade": floors above Top
+  floor and roofs (Roofs off) stay in the scene as shadow casters only (`visible_camera` and the other rays off,
+  `visible_shadow` kept, not selectable); Solid view still draws them. Lights (mod 0.1.2 `L` lines): lamps / porch /
+  street lights = point lights at the light's tile, height from the sprite's drawn top, pushed to their wall by the
+  attached flag, colour from the game, cutoff distance = the game's radius, LAMP_W W per radius tile; room switches =
+  ceiling area lights over the room's tiles (split into rectangles), ROOM_W W per m2. View panel: Lights as in game /
+  all on / off, Strength (scales `pz_energy`). Import option "Outside only": leaves out models, pieces, plants, stairs,
+  items, non-door/window attached pieces and room-side overlays on room tiles.

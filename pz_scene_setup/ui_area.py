@@ -162,7 +162,7 @@ class PZSS_OT_area_import(bpy.types.Operator):
         z1, z2 = sorted((wm.pzss_area_z_from, wm.pzss_area_z_to))
         _status(f"{name}: loading the tile index (first time takes a while)")
         b = area_build.Builder(data, name, tuple(context.scene.cursor.location), z1, z2, _status,
-                               fix_gaps=wm.pzss_area_fix_gaps)
+                               fix_gaps=wm.pzss_area_fix_gaps, outside_only=wm.pzss_area_outside)
         steps = b.run()
         _JOB["busy"] = True
 
@@ -238,7 +238,8 @@ class PZSS_OT_walls(bpy.types.Operator):
 
     def execute(self, context):
         wm = context.window_manager
-        n = area_build.apply_walls(_scope(context), wm.pzss_walls_mode, wm.pzss_show_roofs, wm.pzss_top_floor)
+        n = area_build.apply_walls(_scope(context), wm.pzss_walls_mode, wm.pzss_show_roofs, wm.pzss_top_floor,
+                                   wm.pzss_shade, wm.pzss_lights, wm.pzss_light_strength)
         _status(f"Walls {wm.pzss_walls_mode.lower()}: {n} pieces updated")
         return {'FINISHED'}
 
@@ -335,7 +336,9 @@ class PZSS_PT_area(bpy.types.Panel):
         big = lay.column()
         big.scale_y = 1.3
         big.operator("pzss.area_import", text="Import at the 3D cursor", icon='OUTLINER_COLLECTION')
-        lay.prop(wm, "pzss_area_fix_gaps")
+        row = lay.row(align=True)
+        row.prop(wm, "pzss_area_fix_gaps")
+        row.prop(wm, "pzss_area_outside")
         if wm.pzss_area_status:
             lay.box().label(text=wm.pzss_area_status, icon='TIME' if _busy() else 'INFO')
 
@@ -348,6 +351,10 @@ class PZSS_PT_area(bpy.types.Panel):
         row = box.row(align=True)
         row.prop(wm, "pzss_show_roofs")
         row.prop(wm, "pzss_top_floor")
+        box.prop(wm, "pzss_shade")
+        row = box.row(align=True)
+        row.prop(wm, "pzss_lights", text="")
+        row.prop(wm, "pzss_light_strength")
         box.label(text="Works on the selection, or every imported piece", icon='INFO')
 
         box = lay.box()
@@ -380,7 +387,7 @@ CLASSES = (PZSS_Row, PZSS_OT_area_list, PZSS_OT_area_fetch, PZSS_OT_area_import,
            PZSS_OT_wall_fix, PZSS_OT_lib_check, PZSS_PT_area)
 WM_PROPS = ("pzss_area_src", "pzss_area_profile", "pzss_area_file", "pzss_area_z_from", "pzss_area_z_to",
             "pzss_area_status", "pzss_area_fix_gaps", "pzss_walls_mode", "pzss_show_roofs", "pzss_top_floor",
-            "pzss_wallfix", "pzss_libmiss")
+            "pzss_wallfix", "pzss_libmiss", "pzss_area_outside", "pzss_shade", "pzss_lights", "pzss_light_strength")
 
 
 def register():
@@ -402,10 +409,26 @@ def register():
     wm.pzss_walls_mode = bpy.props.EnumProperty(name="Walls", items=[
         ("FULL", "Full", "Every wall at full height (outside shots)"),
         ("CUT", "Cutaway", "Lower the walls between the camera (south-east) and a room, like the game"),
-        ("DOWN", "Down", "Every wall lowered")], default="FULL", update=_walls_changed)
+        ("DOWN", "Down", "Every wall lowered")], default="FULL", update=_walls_changed,
+        description="Applies to the top floor in view (Top floor); floors below keep their full walls, like the game")
     wm.pzss_show_roofs = bpy.props.BoolProperty(name="Roofs", default=True, update=_walls_changed)
     wm.pzss_top_floor = bpy.props.IntProperty(name="Top floor", default=31, min=-32, max=31, update=_walls_changed,
                                               description="Hide every floor above this one")
+    wm.pzss_area_outside = bpy.props.BoolProperty(
+        name="Outside only", default=False,
+        description="Leave out what is inside the buildings (furniture, fixtures, room-side decorations, items); "
+                    "walls, doors, windows, floors, roofs and lights stay. For outside shots: faster, lighter scenes")
+    wm.pzss_shade = bpy.props.BoolProperty(
+        name="Hidden floors still shade", default=True, update=_walls_changed,
+        description="Upper floors and roofs taken out of view still cast their shadow, so rooms below stay lit like "
+                    "rooms (ceilings keep covering them). Off: they are gone, light falls straight in")
+    wm.pzss_lights = bpy.props.EnumProperty(name="Lights", items=[
+        ("GAME", "Lights as in game", "Lights that are switched on and have power in the export"),
+        ("ALL", "All lights on", "Every lamp, room light and street light on"),
+        ("NONE", "Lights off", "No game lights")], default="GAME", update=_walls_changed)
+    wm.pzss_light_strength = bpy.props.FloatProperty(name="Strength", default=1.0, min=0.0, soft_max=10.0,
+                                                     update=_walls_changed,
+                                                     description="Brightness of every imported game light")
     wm.pzss_wallfix = bpy.props.CollectionProperty(type=PZSS_Row)
     wm.pzss_libmiss = bpy.props.CollectionProperty(type=PZSS_Row)
 
