@@ -55,3 +55,16 @@ details, server names, local paths, or images of players' characters in it.
   (`viewpoint.cutout`, also applied on library load). Tools: Game view / game camera, Walls Full/Cutaway/Down + roofs +
   top floor (`apply_walls`, pz_cut = a room behind the edge seen from the SE), Wall fix (imports with the fix off),
   Library check + Add missing (area:/tree: keys saved as meshes). Headless test 2026-12-13: 1,283 objects in 27 s.
+- 0.5.0 (step 3, batch 3): edges are physical (`phys`: a tile's E edge = the next tile's W, S = next N), so layers and
+  crops are shared across tiles - the black window areas were a curtain on an E/S edge coplanar with the next tile's
+  wall. All walls_ sprites are placed first (whole area), then frames, then the rest. Corner pieces (WallNW) are one
+  object per side, each with its own Cutaway flag; a post goes down only when every wall at its corner does. Two faces
+  per wall (Viewpoint's `HiddenFaces` rule, read from its jar): the camera face keeps the game's art, the hidden face
+  borrows the room's most used interior wall or the building's most used cladding (`back_art`, `two_face_material`:
+  Backfacing mix, alpha = the wall's own holes, borrowed colours mirrored); an outer wall owned by a room tile with
+  outside art swaps (wallpaper in front). Overlays moved to the hidden face are mirrored (`pz_flip`). Thin wall-hung
+  Viewpoint models (< 6 cm, one attached flag: paintings) are the game's flat sprite on the wall instead. 3D models
+  poking through a wall on their own tile's edge (up to 0.3 m) are moved back (`keep_out_of_walls`). Grass and plants
+  without a model are tufts of three cards 60 degrees apart (Viewpoint itself grows grass on the GPU; no grass models
+  exist in the Viewpoint mods). Mod 0.1.1 writes exact room keys (`name@x,y,z#bx,by`); 0.1.0 room IDs lost precision.
+  Headless test 2026-12-13: 1,283 objects in 18 s.
