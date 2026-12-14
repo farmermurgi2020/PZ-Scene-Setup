@@ -101,3 +101,6 @@ details, server names, local paths, or images of players' characters in it.
   ceiling area lights over the room's tiles (split into rectangles), ROOM_W W per m2. View panel: Lights as in game /
   all on / off, Strength (scales `pz_energy`). Import option "Outside only": leaves out models, pieces, plants, stairs,
   items, non-door/window attached pieces and room-side overlays on room tiles.
+- 0.6.3: the View settings (walls, roofs, top floor, shade, lights) apply to whole areas: every piece of the area(s)
+  the selection belongs to, else every area (one selected wall had kept Top floor -1 from reaching the rest).
+  Basements (negative floors) work with the same Top floor / wall rules.

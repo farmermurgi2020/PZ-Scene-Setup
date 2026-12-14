@@ -193,7 +193,18 @@ def _scope(context):
     return sel or [o for o in context.scene.objects if o.get("pz_kind")]
 
 
-GAME_ROT = (math.radians(60), 0.0, math.radians(45))     # the game's view: from the south-east, 2:1 (30 deg down)
+def _area_scope(context):
+    """Every piece of the imported area(s) the selection belongs to, else every imported piece: the View settings
+    work on whole areas (one selected wall must not keep the rest of its area from changing)."""
+    def area_of(ob):
+        c = ob.users_collection[0].name if ob.users_collection else ""
+        return c.rsplit(" Floor ", 1)[0] if " Floor " in c else None
+    names = {area_of(o) for o in context.selected_objects if o.get("pz_kind")} - {None}
+    objs = [o for o in context.scene.objects if o.get("pz_kind")]
+    return [o for o in objs if area_of(o) in names] if names else objs
+
+
+GAME_ROT =(math.radians(60), 0.0, math.radians(45))     # the game's view: from the south-east, 2:1 (30 deg down)
 
 
 class PZSS_OT_game_view(bpy.types.Operator):
@@ -238,7 +249,7 @@ class PZSS_OT_walls(bpy.types.Operator):
 
     def execute(self, context):
         wm = context.window_manager
-        n = area_build.apply_walls(_scope(context), wm.pzss_walls_mode, wm.pzss_show_roofs, wm.pzss_top_floor,
+        n = area_build.apply_walls(_area_scope(context), wm.pzss_walls_mode, wm.pzss_show_roofs, wm.pzss_top_floor,
                                    wm.pzss_shade, wm.pzss_lights, wm.pzss_light_strength)
         _status(f"Walls {wm.pzss_walls_mode.lower()}: {n} pieces updated")
         return {'FINISHED'}
@@ -355,7 +366,7 @@ class PZSS_PT_area(bpy.types.Panel):
         row = box.row(align=True)
         row.prop(wm, "pzss_lights", text="")
         row.prop(wm, "pzss_light_strength")
-        box.label(text="Works on the selection, or every imported piece", icon='INFO')
+        box.label(text="Works on the selected area(s), or every imported area", icon='INFO')
 
         box = lay.box()
         row = box.row()
