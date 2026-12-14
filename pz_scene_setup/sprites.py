@@ -258,6 +258,38 @@ def roof(full, size=128):
     return out, m
 
 
+def surface(full, height, size=128, opaque=True):
+    """The sprite's art laid onto a known surface over the tile: height(u, v) in metres (u east, v south, -0.5..0.5).
+    Returns a square texture, row 0 = north. opaque: fill the soft see-through edge of the art from its neighbours
+    (roof tiles: no slivers at the seams), else keep the art's own cut-out (eaves)."""
+    H, W = full.shape[:2]
+    half, k = W / 2.0, W / 128.0
+    g = (np.arange(size) + 0.5) / size
+    u, v = np.meshgrid(g, g)
+    z = np.asarray(height(u - 0.5, v - 0.5), dtype=float) * (78.4 * k)
+    sx = half + (u - v) * half
+    sy = (H - W / 2) + (u + v) * (W / 4) - z
+    out = _sample(full, sx, sy).copy()
+    solid = out[:, :, 3] > 127
+    if opaque and solid.any():
+        for _ in range(12):                      # grow the art over the see-through fringe, a pixel a pass
+            if solid.all():
+                break
+            grown = solid.copy()
+            for dy, dx in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                src = np.roll(np.roll(solid, dy, 0), dx, 1)
+                fill = src & ~grown
+                out[fill] = np.roll(np.roll(out, dy, 0), dx, 1)[fill]
+                grown |= fill
+            solid = grown
+        if not solid.all():
+            out[~solid, :3] = out[solid, :3].mean(axis=0)
+        out[:, :, 3] = 255
+    else:
+        out[:, :, 3] = np.where(solid, 255, 0)
+    return out
+
+
 def crop_columns(img, min_fill=0.03, body=False):
     """Cut empty edge columns (under 3% of a column more than half opaque) so panels repeated every metre meet.
     body: judge only the middle 70% of the height, so a razor coil on top or a post's foot below that sticks out past

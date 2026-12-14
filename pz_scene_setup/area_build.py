@@ -31,7 +31,7 @@ import bpy
 import numpy as np
 from mathutils import Matrix, Vector
 
-from . import convert, items, service, sprites, trees, viewpoint
+from . import convert, items, roofs, service, sprites, trees, viewpoint
 
 LEVEL_M = sprites.WALL_M
 LAYER = 0.004
@@ -115,10 +115,19 @@ class Builder:
             r = o["room"]
             self.rooms.setdefault((o["x"], o["y"], o["z"]), None if r in ("-1", "") else r)
         self.walls_at = {}              # physical edge -> True when the wall there is cut in Cutaway
+        self.wall_sprite = {}           # physical edge -> its walls_ sprite (gables borrow the wall below)
+        self.roof_table = roofs.table(service.workshop_dir())
+        self.roof_sprite = {}           # tile -> roof sprite (eaves continue the roof next to them)
+        for o in data["objects"]:
+            if o["sprite"].startswith("roofs_") and o["type"] in ROOF_TYPES:
+                self.roof_sprite.setdefault((o["x"], o["y"], o["z"]), o["sprite"])
+        self.roof_h = {}                # tile -> roof height function (gables follow it)
+        self.topped = {(o["x"], o["y"], o["z"]) for o in data["objects"]     # tiles with a floor or roof of any kind
+                       if o["flags"] & FLOOR_FLAGS or o["type"] in ROOF_TYPES or o["sprite"].startswith("roofs_")}
         self.models, self.posts = [], []
         self._learn_faces()
         self.counts = {k: 0 for k in ("model", "tree", "floor", "roof", "wall", "attached", "overlay", "post",
-                                       "stairs", "piece", "plant", "vehicle", "item")}
+                                       "stairs", "piece", "plant", "vehicle", "item", "trim", "gable")}
         self.skipped = {}
         self.root = bpy.data.collections.new("AREA_" + name)
         bpy.context.scene.collection.children.link(self.root)
@@ -292,15 +301,61 @@ class Builder:
         return convert._mesh("PZA_" + sprite + "_post", v, f, [(0, 0), (1, 0), (1, 1), (0, 1)] * 4, [m])
 
     def _roof(self, sprite):
+        """(height function, exact) for a roof sprite: Viewpoint's table first, else measured from the outline."""
         if sprite not in self.roof_cache:
-            self.roof_cache[sprite] = sprites.roof(self.C.index.image(sprite))
+            piece = self.roof_table.get(sprite)
+            fn = roofs.height_fn(piece, LEVEL_M) if piece else None
+            if fn:
+                self.roof_cache[sprite] = (fn, True)
+            else:
+                r = None if piece else sprites.roof(self.C.index.image(sprite))
+                if r:
+                    hm = r[1]
+                    fn = lambda u, v, h=hm: (h["nw"] * (0.5 - u) * (0.5 - v) + h["ne"] * (0.5 + u) * (0.5 - v)
+                                             + h["sw"] * (0.5 - u) * (0.5 + v) + h["se"] * (0.5 + u) * (0.5 + v))
+                self.roof_cache[sprite] = (fn, False) if fn else None
         return self.roof_cache[sprite]
 
+    def _surface_mesh(self, name, height, tex_path, clip):
+        """A tile-sized surface following height(u, v): a 3x3 grid, each quarter split along the diagonal through the
+        tile centre, so the ridges and creases of hips, valleys and peaks are exact."""
+        m = convert.material(tex_path, clip=clip)
+        g = (-0.5, 0.0, 0.5)
+        verts, uvs = [], []
+        for v in g:                       # v south
+            for u in g:                   # u east
+                verts.append((u, -v, float(height(u, v))))
+        idx = lambda i, j: j * 3 + i      # i = u index, j = v index
+        faces = []
+        for j in range(2):
+            for i in range(2):
+                a, b, c, d = idx(i, j), idx(i + 1, j), idx(i + 1, j + 1), idx(i, j + 1)
+                # the diagonal through the tile centre (index 4)
+                if 4 in (a, c):
+                    faces += [(a, d, c), (a, c, b)]
+                else:
+                    faces += [(b, a, d), (b, d, c)]
+        loops = [(verts[i][0] + 0.5, verts[i][1] + 0.5) for f in faces for i in f]
+        me = convert._mesh(name, verts, faces, [(0, 0)] * len(loops), [m])
+        lay = me.uv_layers[0]
+        for li, uv in enumerate(loops):
+            lay.data[li].uv = uv
+        return me
+
     def _roof_mesh(self, sprite):
-        tex, hm = self._roof(sprite)
-        m = convert.material(self._tex(sprite, tex, "_roof"), clip=True)
-        v = [(-.5, .5, hm["nw"]), (.5, .5, hm["ne"]), (.5, -.5, hm["se"]), (-.5, -.5, hm["sw"])]
-        return convert._mesh("PZA_" + sprite + "_roof", v, [(3, 2, 1, 0)], [(0, 0), (1, 0), (1, 1), (0, 1)], [m])
+        fn, exact = self._roof(sprite)
+        tex = sprites.surface(self.C.index.image(sprite), fn, opaque=True)
+        return self._surface_mesh("PZA_" + sprite + "_roof", fn, self._tex(sprite, tex, "_roof2"), clip=False)
+
+    def _eave_mesh(self, sprite, side, drop):
+        """An eave: the roof next to it carried on past the wall top, dropping `drop` m per tile; only the art's own
+        drawn part shows."""
+        top = LEVEL_M
+        fn = {"n": lambda u, v: top - drop * (v + 0.5), "s": lambda u, v: top - drop * (0.5 - v),
+              "w": lambda u, v: top - drop * (u + 0.5), "e": lambda u, v: top - drop * (0.5 - u)}[side]
+        tex = sprites.surface(self.C.index.image(sprite), fn, opaque=False)
+        return self._surface_mesh(f"PZA_{sprite}_eave_{side}", fn,
+                                  self._tex(sprite, tex, f"_eave_{side}_{int(drop * 1000)}"), clip=True)
 
     def _stairs_mesh(self, sprite, kind):
         """Stairs: a ramp, a third of a floor per tile. stairsBN/MN/TN climb north, stairsBW/MW/TW climb west."""
@@ -333,6 +388,8 @@ class Builder:
                 self.meshes[k] = (self._floor_mesh(sprite), Matrix())
             elif kind == "roof":
                 self.meshes[k] = (self._roof_mesh(sprite), Matrix())
+            elif kind == "eave":
+                self.meshes[k] = (self._eave_mesh(sprite, *extra), Matrix())
             elif kind == "post":
                 self.meshes[k] = (self._post_mesh(sprite), Matrix())
             elif kind == "stairs":
@@ -368,6 +425,10 @@ class Builder:
             return "missing"
         if F & FLOOR_FLAGS or s.startswith(("floors_", "blends_")):
             return "floor"
+        if s.startswith("roofs_accents"):
+            return "accent"
+        if "isEave" in F or (self.roof_table.get(s) or {}).get("kind") == "eave":
+            return "eave"
         if o["type"] in ROOF_TYPES or s.startswith("roofs_"):
             return "roof" if self._roof(s) else "roof_trim"
         if o["type"].startswith("stairs"):
@@ -429,6 +490,8 @@ class Builder:
         cut = self.cut_flag(edge)
         if role == "wall":
             self.walls_at[edge] = self.walls_at.get(edge, False) or cut
+            if sprite.startswith("walls_"):
+                self.wall_sprite.setdefault(edge, sprite)
         key = f"area:edge:{sprite}:{side}" + (f":F{front[0]}" if front else "") + (f":B{back[0]}" if back else "") \
             + (":flip" if flip else "")
         ob = self.place("edge", sprite, o, nudge, extra=(side, crop, front, back, flip),
@@ -470,7 +533,14 @@ class Builder:
                 self.counts["floor"] += 1
             elif kind == "roof":
                 self.place("roof", s, o, meta={"pz_kind": "roof", "pz_key": f"area:roof:{s}"})
+                self.roof_h.setdefault((o["x"], o["y"], o["z"]), self._roof(s)[0])
                 self.counts["roof"] += 1
+            elif kind == "eave":
+                self.add_eave(o)
+            elif kind == "accent":                 # fascia boards: drawn on a tile edge, at the height the game draws them
+                sides = [ATTACHED[f] for f in o["flags"] if f in ATTACHED] or [sprites.wall_side(self.C.index.image(s))]
+                self.add_edge(o, s, sides[0], "trim", "front")
+                self.counts["trim"] += 1
             elif kind == "stairs":
                 self.place("stairs", s, o, extra=o["type"], meta={"pz_kind": "stairs", "pz_key": f"area:stairs:{s}"})
                 self.counts["stairs"] += 1
@@ -574,6 +644,7 @@ class Builder:
         for v in self.d["vehicles"]:
             if self.z_from <= int(math.floor(v["z"])) <= self.z_to:
                 self.add_vehicle(v)
+        self.add_gables()
         self.cut_posts()
         self.pushed = self.keep_out_of_walls()
         for it in self.d["items"]:
@@ -607,6 +678,85 @@ class Builder:
         ob["pz_tile"] = f"{int(it['x'])},{int(it['y'])},{z}"
         self.coll(z).objects.link(ob)
         self.counts["item"] += 1
+
+    def add_eave(self, o):
+        s = o["sprite"]
+        sides = [ATTACHED[f] for f in o["flags"] if f in ATTACHED] or ["n"]
+        side = sides[0]
+        dx, dy = {"n": (0, -1), "s": (0, 1), "w": (-1, 0), "e": (1, 0)}[side]
+        nb = self.roof_sprite.get((o["x"] + dx, o["y"] + dy, o["z"] + 1))
+        drop = roofs.rate(self.roof_table.get(nb) if nb else None, LEVEL_M)
+        self.place("eave", s, o, extra=(side, round(drop, 3)), meta={"pz_kind": "roof", "pz_key": f"area:eave:{s}:{side}"})
+        self.counts["trim"] += 1
+
+    def _gable_mesh(self, art, side, hs):
+        """A gable piece on a tile edge, filled up to the roof line hs = heights at the edge's start, middle, end."""
+        flat = self._flat(*art)
+        c = sprites.body_columns(flat)
+        if c:
+            flat = flat[:, c[0]:c[1] + 1]
+        m = convert.material(self._tex(art[0], flat, f"_wall_{art[1]}_body"))
+        ex, ey = EDGE_POS[side]
+        pts = []
+        for t, h in zip((0.0, 0.5, 1.0), hs):
+            p = (t - 0.5, ey) if side in ("n", "s") else (ex, t - 0.5)
+            pts.append((p, max(h, 0.0)))
+        verts, uvs, faces = [], [], []
+        for (x, y), h in pts:
+            verts += [(x, y, 0.0), (x, y, h)]
+        for i in range(2):
+            a = 2 * i
+            faces.append((a, a + 2, a + 3, a + 1))
+        loops = []
+        for f in faces:
+            for vi in f:
+                t = (vi // 2) * 0.5
+                loops.append((t, verts[vi][2] / sprites.WALL_M))
+        me = convert._mesh(f"PZA_gable_{art[0]}_{side}", verts, faces, [(0, 0)] * len(loops), [m])
+        for li, uv in enumerate(loops):
+            me.uv_layers[0].data[li].uv = uv
+        return me
+
+    def add_gables(self):
+        """Close the roof's open ends: map makers leave out the gable walls the game's camera never sees. Where a roof
+        edge stands above its level's floor, the tile across has no roof, no wall stands there under the roof but one
+        stands below it, the edge is filled up to the roof line with the building's cladding. Where the tile across has
+        a flat roof or a floor at that level (map makers' shortcut on the sides the camera can't see) nothing is added."""
+        n = 0
+        for (x, y, z), fn in self.roof_h.items():
+            for side, (dx, dy), pts in (("n", (0, -1), ((-0.5, -0.5), (0.0, -0.5), (0.5, -0.5))),
+                                        ("s", (0, 1), ((-0.5, 0.5), (0.0, 0.5), (0.5, 0.5))),
+                                        ("w", (-1, 0), ((-0.5, 0.5), (-0.5, 0.0), (-0.5, -0.5))),
+                                        ("e", (1, 0), ((0.5, 0.5), (0.5, 0.0), (0.5, -0.5)))):
+                if (x + dx, y + dy, z) in self.roof_h or (x + dx, y + dy, z) in self.topped:
+                    continue                       # the roof goes on (also as a flat roof or a floor): no open end
+                edge = phys(x, y, z, side)
+                below = edge[:2] + (z - 1, edge[3])
+                if edge in self.walls_at or below not in self.walls_at:
+                    continue
+                hs = tuple(round(float(fn(u, v)), 3) for u, v in pts)
+                if max(hs) < 0.05:
+                    continue
+                a, b = faces(below)
+                room = self.rooms.get(a) or self.rooms.get(b)
+                art = self._most(self.clad.get(self.building(room)), edge[3]) if room else None
+                if not art and below in self.wall_sprite:
+                    art = (self.wall_sprite[below], edge[3])
+                if not art:
+                    continue
+                k = ("gable", art, side, hs)
+                if k not in self.meshes:
+                    self.meshes[k] = self._gable_mesh(art, side, hs)
+                ob = bpy.data.objects.new("PZA_gable", self.meshes[k])
+                ob.matrix_world = self.tile(x, y, z)
+                ob.update_tag()
+                ob["pz_kind"] = "gable"
+                ob["pz_level"] = z
+                ob["pz_tile"] = f"{x},{y},{z}"
+                ob["pz_sprite"] = art[0]
+                self.coll(z).objects.link(ob)
+                n += 1
+        self.counts["gable"] = n
 
     def cut_posts(self):
         """A corner post goes down in Cutaway only when every wall meeting at its corner goes down."""
@@ -648,7 +798,8 @@ class Builder:
         c = self.counts
         text = (f"{self.name}: {c['wall']} walls, {c['attached']} doors/windows/fixtures, {c['roof']} roof tiles, "
                 f"{c['floor']} floor tiles, {c['model']} 3D models, {c['tree']} trees, {c['plant']} grass/plant tufts, "
-                f"{c['piece']} other, {c['vehicle']} vehicles, {c['item']} ground items")
+                f"{c['piece']} other, {c['vehicle']} vehicles, {c['item']} ground items, {c['trim']} roof trim / eaves, "
+                f"{c['gable']} gable ends added")
         n = sum(sum(v.values()) for v in self.skipped.values())
         if n:
             text += f"; {n} skipped (see the system console)"
@@ -684,11 +835,11 @@ def apply_walls(objects, mode, show_roofs=True, top_floor=31):
         kind = ob.get("pz_kind")
         if not kind:
             continue
-        hidden = ob.get("pz_level", 0) > top_floor or (kind == "roof" and not show_roofs)
+        hidden = ob.get("pz_level", 0) > top_floor or (kind in ("roof", "gable") and not show_roofs)
         sz = 1.0
         if kind in ("edge", "post"):
             if mode == "DOWN" or (mode == "CUT" and ob.get("pz_cut")):
-                if ob.get("pz_role") == "attached":
+                if ob.get("pz_role") in ("attached", "trim"):
                     hidden = True
                 else:
                     sz = CUT_M / LEVEL_M

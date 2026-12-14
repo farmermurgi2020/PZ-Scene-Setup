@@ -71,7 +71,15 @@ details, server names, local paths, or images of players' characters in it.
 - 0.5.1: ground items placed as their 3D models (`items.py`: item script WorldStaticModel/StaticModel -> model
   script mesh/texture/scale; clothes on the ground take the item's texture variant from its clothing XML; size = mesh
   units x scale x 0.0415 m, measured on a pillow 0.55 m and a school bag 0.40 m; turn from the mod's `I` line, sign
-  not yet checked in-game). Roofs for the next batch: Viewpoint's `roof-pieces.txt` (in its jar) gives every roof tile's
-  kind/facing/steps (0.412 m per tile at 6 steps a storey) - use it instead of the outline measurement (seams off by up
-  to 4 cm); mappers leave out gable walls the game camera can't see (west/north ends) - build them like Viewpoint's
-  RoofGables; roofs_accents_* trim.
+  not yet checked in-game).
+- 0.6.0 (step 3, batch 4, roofs): roof tiles by Viewpoint's table (`roofs.py`: reads viewpoint/roof-pieces.txt from
+  Viewpoint.jar in the Workshop folder; RoofPiece.height rule decoded from the jar: slope/hip/valley/top/peak/plane,
+  H/n per step, 0.412 m a tile at 6 steps a storey), built as a 3x3 grid split through the centre so hip/valley/peak
+  creases are exact; texture = the sprite laid onto that surface (`sprites.surface`), see-through fringe grown over so
+  seams don't show. Tiles not in the table keep the outline measurement. Eaves (`isEave` / kind eave) continue the
+  neighbouring roof's slope past the wall top (only the drawn part shows). `roofs_accents_*` (fascia boards) are edge
+  panels on their attached edge (or the sprite's side): they show at the height the game draws them; role "trim"
+  (hidden like attached pieces in Cutaway). Gable ends (`add_gables`): where a roof edge stands above its level's floor,
+  the tile across has no roof / flat roof / floor at that level, no wall there but a wall below, the edge is filled up
+  to the roof line with the building's cladding (map makers leave out the walls the game camera never sees). Hidden
+  roof sides that map makers built flat (or left out) are not completed: that would need mirroring the seen slopes.
