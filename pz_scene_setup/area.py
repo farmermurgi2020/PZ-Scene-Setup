@@ -95,7 +95,7 @@ def read(path):
                                     "type": p[6], "flags": set(filter(None, p[7].split(","))),
                                     "state": set(filter(None, p[8].split(","))), "room": p[9],
                                     "extras": [e for e in p[10].split(";") if e]})
-                elif tag == "V" and len(p) >= 13:
+                elif tag == "V" and len(p) >= 12:
                     vehicles.append({"script": p[1], "x": _f(p[2]), "y": _f(p[3]), "z": _f(p[4]), "ax": _f(p[5]),
                                      "ay": _f(p[6]), "az": _f(p[7]), "skin": int(p[8]),
                                      "hsv": (_f(p[9]), _f(p[10]), _f(p[11]))})

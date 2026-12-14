@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "pz_scene_setup"
-version = "0.4.0"
+version = "0.4.1"
 name = "PZ Scene Setup"
 tagline = "Fetch players' characters and build Project Zomboid scenes"
 maintainer = "FMG"

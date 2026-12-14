@@ -1,14 +1,20 @@
 """Build an area export in Blender: one collection per floor, 1 tile = 1 m, floors 2.47 m apart, PZ y (south) = -Y,
 the area's north-west corner on the 3D cursor.
 
-Per object (first that applies):
-  Viewpoint 3D model             -> the library piece (placed exactly as the game places that sprite)
-  roof                           -> skipped for now (batch 2: sloped roofs)
-  floor / floor overlay          -> flat tile, overlays stacked a few mm higher
-  wall edge (N, W or NW corner)  -> upright panel(s) on that tile edge, from the tile flags the game exported
+Every object the game exported gets a rule (first that applies):
+  tree (TREE in 3D mod)          -> its 3D tree: species/stage from the trunk, season from the foliage overlay
+  Viewpoint 3D model             -> the library piece, placed as the game places that sprite
+  floor / flat roof / overlay    -> flat tile, stacked a few mm apart
+  sloped roof                    -> a sloped tile, heights measured from the sprite's outline
+  stairs                         -> a ramp, a third of a floor per tile
+  corner post (WallSE)           -> a thin post at the tile's north-west corner
+  anything on a tile edge        -> upright panel(s) on that edge: N, W, NW corner, E, S (curtains, switches)
   anything else                  -> the library piece (box, card, crossed cards for plants)
-Overlay sprites (grime, wall detail, blends) go on the same surface as their object, a little in front.
-Identical pieces share one mesh. build() is a generator: it yields a status line every few hundred objects.
+No two pieces share a plane: every piece on a tile edge gets its own layer a few mm apart (trim on the room side,
+dirt on the outside), and overlays don't cast shadows. A wall-like piece without a rule is reported, never guessed.
+Wall gaps: every panel on an edge is cropped to the main wall's art and stretched to the full metre (Fix wall gaps).
+Objects carry pz_kind / pz_role / pz_edge / pz_cut / pz_level / pz_key for the Walls modes and the Library check.
+build() is a generator: it yields a status line every few hundred objects.
 """
 import math
 import os
@@ -16,98 +22,159 @@ import os
 import bpy
 from mathutils import Matrix
 
-from . import convert, service, sprites, viewpoint
+from . import convert, service, sprites, trees, viewpoint
 
 LEVEL_M = sprites.WALL_M
+LAYER = 0.004
 ROOF_TYPES = {"WestRoofB", "WestRoofM", "WestRoofT"}
 FLOOR_FLAGS = {"solidfloor", "FloorOverlay"}
-N_FLAGS = {"WallN", "WallNTrans", "DoorWallN", "doorN", "windowN", "WindowN", "HoppableN", "TallHoppableN",
-           "attachedN", "climbSheetN"}
-W_FLAGS = {"WallW", "WallWTrans", "DoorWallW", "doorW", "windowW", "WindowW", "HoppableW", "TallHoppableW",
-           "attachedW", "climbSheetW"}
-LAYER = 0.004        # floors stacked this much apart, wall overlays this much in front
-VEH_TURN_SIGN, VEH_TURN_OFFSET = -1.0, 0.0     # vehicle yaw = sign * angleY + offset (degrees); check in test
+MAIN_WALL = {"WallN", "WallW", "WallNW", "WallNTrans", "WallWTrans", "DoorWallN", "DoorWallW", "WindowN", "WindowW"}
+SIDE_FLAGS = {
+    "n": {"WallN", "WallNTrans", "DoorWallN", "doorN", "windowN", "WindowN", "HoppableN", "TallHoppableN", "attachedN",
+          "climbSheetN"},
+    "w": {"WallW", "WallWTrans", "DoorWallW", "doorW", "windowW", "WindowW", "HoppableW", "TallHoppableW", "attachedW",
+          "climbSheetW"},
+    "e": {"attachedE"},
+    "s": {"attachedS"},
+}
+SIDE_TYPES = {"curtainN": "n", "curtainW": "w", "curtainE": "e", "curtainS": "s", "doorFrN": "n", "doorFrW": "w"}
+# where each edge lies on its tile, and which way is "into the tile that owns it"
+EDGE_POS = {"n": (0, 0.5), "s": (0, -0.5), "w": (-0.5, 0), "e": (0.5, 0)}
+INTO_TILE = {"n": (0, -1), "s": (0, 1), "w": (1, 0), "e": (-1, 0)}
+BEHIND = {"n": (0, -1), "w": (-1, 0), "e": (0, 0), "s": (0, 0)}   # PZ tile behind the edge seen from the camera (SE)
+VEH_TURN_SIGN, VEH_TURN_OFFSET = -1.0, 0.0      # vehicle yaw = sign * angleY + offset (degrees)
 
 
-def classify(C, o):
-    s, F = o["sprite"], o["flags"]
-    if C.vs_dir and viewpoint.has(C.vs_dir, s):
-        return "model"
-    if o["type"] in ROOF_TYPES or s.startswith("roofs_"):
-        return "roof"
-    if s not in C.index.sprites:
-        return "missing"
-    if F & FLOOR_FLAGS or s.startswith(("floors_", "blends_")):
-        return "floor"
+def edge_sides(o):
+    F = o["flags"]
     if "WallNW" in F:
-        return "wall_nw"
-    if F & N_FLAGS:
-        return "wall_n"
-    if F & W_FLAGS:
-        return "wall_w"
-    return "piece"
+        return ("n", "w")
+    for side, flags in SIDE_FLAGS.items():
+        if F & flags:
+            return (side,)
+    if o["type"] in SIDE_TYPES:
+        return (SIDE_TYPES[o["type"]],)
+    return None
+
+
+def overlay_kind(sprite):
+    if sprite.startswith("overlay_grime") or "_grime" in sprite or sprite.startswith(("trash_walls", "f_wallvines")):
+        return "outside"
+    if "interior" in sprite or "detailing" in sprite:
+        return "room"
+    return "front"
 
 
 class Builder:
-    def __init__(self, data, name, origin, z_from, z_to, log):
-        self.d, self.name, self.log = data, name, log
+    def __init__(self, data, name, origin, z_from, z_to, log, fix_gaps=True):
+        self.d, self.name, self.log, self.fix = data, name, log, fix_gaps
         self.ox, self.oy, self.oz = origin
         self.x1, self.y1 = data["header"]["area"][0], data["header"]["area"][1]
         self.z_from, self.z_to = z_from, z_to
         self.C = service.ctx(log=log)
-        self.meshes = {}          # (kind, sprite) -> (mesh, base matrix)
-        self.stack = {}           # (x, y, z) -> floors placed so far
-        self.colls = {}
-        self.counts = {"model": 0, "floor": 0, "wall": 0, "piece": 0, "vehicle": 0}
-        self.skipped = {}         # reason -> {sprite: count}
+        self.tree_dir = trees.find_dir(service.workshop_dir())
+        self.meshes, self.colls, self.stack, self.layers, self.crops, self.roof_cache = {}, {}, {}, {}, {}, {}
+        self.rooms = {}
+        for o in data["objects"]:
+            self.rooms.setdefault((o["x"], o["y"], o["z"]), o["room"])
+        self.counts = {k: 0 for k in ("model", "tree", "floor", "roof", "wall", "attached", "overlay", "post",
+                                       "stairs", "piece", "vehicle")}
+        self.skipped = {}
         self.root = bpy.data.collections.new("AREA_" + name)
         bpy.context.scene.collection.children.link(self.root)
+        self.root["pz_area"] = name
 
     # ------------------------------------------------------------ helpers
     def coll(self, z):
         if z not in self.colls:
             c = bpy.data.collections.new(f"{self.name} Floor {z}")
+            c["pz_level"] = z
             self.root.children.link(c)
             self.colls[z] = c
         return self.colls[z]
 
     def tile(self, x, y, z):
-        """Matrix to the tile centre on that floor."""
         return Matrix.Translation((self.ox + (x - self.x1) + 0.5, self.oy - ((y - self.y1) + 0.5), self.oz + z * LEVEL_M))
 
     def skip(self, reason, sprite):
         self.skipped.setdefault(reason, {})
         self.skipped[reason][sprite] = self.skipped[reason].get(sprite, 0) + 1
 
+    def in_room(self, x, y, z):
+        r = self.rooms.get((x, y, z))
+        return r is not None and r != "-1"
+
     def _tex(self, sprite, arr, suffix):
         path = os.path.join(self.C.tex_dir, f"{sprite}{suffix}.png")
         return path if os.path.isfile(path) else convert.save_png(arr, path)
 
+    def _flat(self, sprite, side):
+        key = (sprite, side)
+        if key not in self.crops:
+            self.crops[key] = sprites.wall(self.C.index.image(sprite), side)[0]
+        return self.crops[key]
+
+    # ------------------------------------------------------------ meshes (one per piece, shared by every copy)
     def _floor_mesh(self, sprite):
         m = convert.material(self._tex(sprite, sprites.floor(self.C.index.image(sprite)), ""), clip=True)
         return convert._mesh("PZA_" + sprite, [(-.5, -.5, 0), (.5, -.5, 0), (.5, .5, 0), (-.5, .5, 0)], [(0, 1, 2, 3)],
                              [(0, 0), (1, 0), (1, 1), (0, 1)], [m])
 
-    def _wall_mesh(self, sprite, sides):
-        """Panels on the tile's north edge (y = +0.5, west -> east) and/or west edge (x = -0.5, south -> north)."""
-        full = self.C.index.image(sprite)
+    def _edge_mesh(self, sprite, sides, crops):
+        """Panels on tile edges. n/s run west -> east, w/e run south -> north; crops[i] = (first, last) art column."""
         h = sprites.WALL_M
         verts, faces, uvs, mats, fm = [], [], [], [], []
-        for side in sides:
-            flat, _ = sprites.wall(full, side)
-            mats.append(convert.material(self._tex(sprite, flat, "_wall_" + side)))
+        for side, crop in zip(sides, crops):
+            flat = self._flat(sprite, side)
+            suffix = "_wall_" + side
+            if crop:
+                flat = flat[:, crop[0]:crop[1] + 1]
+                suffix += f"_c{crop[0]}-{crop[1]}"
+            mats.append(convert.material(self._tex(sprite, flat, suffix)))
+            ex, ey = EDGE_POS[side]
             b = len(verts)
-            if side == "n":
-                verts += [(-.5, .5, 0), (.5, .5, 0), (.5, .5, h), (-.5, .5, h)]
+            if side in ("n", "s"):
+                verts += [(-.5, ey, 0), (.5, ey, 0), (.5, ey, h), (-.5, ey, h)]
             else:
-                verts += [(-.5, -.5, 0), (-.5, .5, 0), (-.5, .5, h), (-.5, -.5, h)]
+                verts += [(ex, -.5, 0), (ex, .5, 0), (ex, .5, h), (ex, -.5, h)]
             faces.append((b, b + 1, b + 2, b + 3))
             uvs += [(0, 0), (1, 0), (1, 1), (0, 1)]
             fm.append(len(mats) - 1)
         return convert._mesh("PZA_" + sprite + "_" + "".join(sides), verts, faces, uvs, mats, face_mat=fm)
 
+    def _post_mesh(self, sprite):
+        strip, w, h, base = sprites.post(self.C.index.image(sprite))
+        m = convert.material(self._tex(sprite, strip, "_post"))
+        s = w / 2
+        cx, cy = -0.5, 0.5                                        # the tile's north-west corner
+        v = [(cx - s, cy - s, base), (cx + s, cy - s, base), (cx + s, cy + s, base), (cx - s, cy + s, base)]
+        v += [(x, y, base + h) for x, y, _ in v]
+        f = [(0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)]
+        return convert._mesh("PZA_" + sprite + "_post", v, f, [(0, 0), (1, 0), (1, 1), (0, 1)] * 4, [m])
+
+    def _roof(self, sprite):
+        if sprite not in self.roof_cache:
+            self.roof_cache[sprite] = sprites.roof(self.C.index.image(sprite))
+        return self.roof_cache[sprite]
+
+    def _roof_mesh(self, sprite):
+        tex, hm = self._roof(sprite)
+        m = convert.material(self._tex(sprite, tex, "_roof"), clip=True)
+        v = [(-.5, .5, hm["nw"]), (.5, .5, hm["ne"]), (.5, -.5, hm["se"]), (-.5, -.5, hm["sw"])]
+        return convert._mesh("PZA_" + sprite + "_roof", v, [(3, 2, 1, 0)], [(0, 0), (1, 0), (1, 1), (0, 1)], [m])
+
+    def _stairs_mesh(self, sprite, kind):
+        """Stairs: a ramp, a third of a floor per tile. stairsBN/MN/TN climb north, stairsBW/MW/TW climb west."""
+        step = {"B": 0, "M": 1, "T": 2}[kind[6]]
+        lo, hi = LEVEL_M * step / 3, LEVEL_M * (step + 1) / 3
+        m = convert.material(self._tex(sprite, sprites.floor(self.C.index.image(sprite)), "_stairs"), clip=True)
+        if kind.endswith("N"):
+            v = [(-.5, -.5, lo), (.5, -.5, lo), (.5, .5, hi), (-.5, .5, hi)]
+        else:
+            v = [(.5, -.5, lo), (.5, .5, lo), (-.5, .5, hi), (-.5, -.5, hi)]
+        return convert._mesh("PZA_" + sprite + "_" + kind, v, [(0, 1, 2, 3)], [(0, 0), (1, 0), (1, 1), (0, 1)], [m])
+
     def _library(self, key):
-        """(mesh, matrix) of a library piece, placed as the game places it."""
         tmp = bpy.data.collections.new("pzss_area_tmp")
         try:
             ob = service.piece(key, tmp, exact=True)
@@ -118,63 +185,185 @@ class Builder:
         res[0].use_fake_user = False
         return res
 
-    def mesh(self, kind, sprite):
-        k = (kind, sprite)
+    def mesh(self, kind, sprite, extra=None):
+        k = (kind, sprite, extra)
         if k not in self.meshes:
             if kind in ("model", "piece"):
                 self.meshes[k] = self._library(sprite)
             elif kind == "floor":
                 self.meshes[k] = (self._floor_mesh(sprite), Matrix())
-            else:
-                sides = {"wall_n": ("n",), "wall_w": ("w",), "wall_nw": ("n", "w")}[kind]
-                self.meshes[k] = (self._wall_mesh(sprite, sides), Matrix())
+            elif kind == "roof":
+                self.meshes[k] = (self._roof_mesh(sprite), Matrix())
+            elif kind == "post":
+                self.meshes[k] = (self._post_mesh(sprite), Matrix())
+            elif kind == "stairs":
+                self.meshes[k] = (self._stairs_mesh(sprite, extra), Matrix())
+            elif kind == "tree":
+                self.meshes[k] = (trees.mesh(self.tree_dir, sprite), Matrix())
+            else:                                              # edge: extra = (sides, crops)
+                self.meshes[k] = (self._edge_mesh(sprite, extra[0], extra[1]), Matrix())
         return self.meshes[k]
 
-    def place(self, kind, sprite, o, nudge=Matrix()):
-        me, base = self.mesh(kind, sprite)
+    def place(self, kind, sprite, o, nudge=Matrix(), extra=None, meta=None):
+        me, base = self.mesh(kind, sprite, extra)
         ob = bpy.data.objects.new("PZA_" + sprite, me)
         ob.matrix_world = self.tile(o["x"], o["y"], o["z"]) @ nudge @ base
         ob["pz_sprite"] = sprite
+        ob["pz_level"] = o["z"]
+        ob["pz_tile"] = f"{o['x']},{o['y']},{o['z']}"
+        for k, v in (meta or {}).items():
+            ob[k] = v
         self.coll(o["z"]).objects.link(ob)
         return ob
 
-    # ------------------------------------------------------------ objects
-    def add_object(self, o):
-        kind = classify(self.C, o)
-        if kind == "roof":
-            self.skip("roof (comes in batch 2)", o["sprite"]); return
-        if kind == "missing":
-            self.skip("sprite not found in the game or mod tile packs", o["sprite"]); return
-        key = (o["x"], o["y"], o["z"])
-        if kind == "floor":
-            n = self.stack.get(key, 0)
-            self.place("floor", o["sprite"], o, Matrix.Translation((0, 0, LAYER * (n + 1))))
-            self.stack[key] = n + 1
-            self.counts["floor"] += 1
-        else:
-            try:
-                self.place(kind, o["sprite"], o)
-            except Exception as err:            # a piece the converter can't make: skip it, keep building
-                self.skip(f"could not convert ({err.__class__.__name__})", o["sprite"]); return
-            self.counts["wall" if kind.startswith("wall") else kind] += 1
-        for i, extra in enumerate(o["extras"], 1):
-            self.add_extra(extra, kind, o, i)
+    # ------------------------------------------------------------ classification
+    def classify(self, o):
+        s, F = o["sprite"], o["flags"]
+        if self.tree_dir and trees.identify(s):
+            return "tree"
+        if self.C.vs_dir and viewpoint.has(self.C.vs_dir, s):
+            return "model"
+        if s not in self.C.index.sprites:
+            return "missing"
+        if F & FLOOR_FLAGS or s.startswith(("floors_", "blends_")):
+            return "floor"
+        if o["type"] in ROOF_TYPES or s.startswith("roofs_"):
+            return "roof" if self._roof(s) else "roof_trim"
+        if o["type"].startswith("stairs"):
+            return "stairs"
+        if "WallSE" in F:
+            return "post"
+        if edge_sides(o):
+            return "edge"
+        if F & {"WallN", "WallW", "WallNW", "WallSE"} or o["type"] == "wall":
+            return "unknown_wall"
+        return "piece"
 
-    def add_extra(self, sprite, parent_kind, o, i):
+    def edge_crop(self, o, side):
+        """The main wall's art columns on this edge (set by the first main wall placed there)."""
+        return self.crops.get(("edge", o["x"], o["y"], o["z"], side))
+
+    def _layer(self, o, sides, how):
+        """Next free layer on these edges and the nudge matrix that moves the piece onto it."""
+        dx = dy = 0.0
+        for side in sides:
+            key = (o["x"], o["y"], o["z"], side)
+            n = self.layers.get(key, 0)
+            self.layers[key] = n + 1
+            if n == 0:
+                continue
+            ix, iy = INTO_TILE[side]
+            if how != "front":
+                inside = self.in_room(o["x"], o["y"], o["z"])
+                toward_tile = inside if how == "room" else not inside
+                if not toward_tile:
+                    ix, iy = -ix, -iy
+            dx += ix * LAYER * n
+            dy += iy * LAYER * n
+        return Matrix.Translation((dx, dy, 0))
+
+    def cut_flag(self, o, sides):
+        for side in sides:
+            bx, by = BEHIND[side]
+            if self.in_room(o["x"] + bx, o["y"] + by, o["z"]):
+                return True
+        return False
+
+    # ------------------------------------------------------------ objects
+    def add_edge(self, o, sprite, sides, role, how, shadow=True):
+        crops = []
+        for side in sides:
+            crop = self.edge_crop(o, side) if self.fix else None
+            if crop is None and self.fix and role == "wall":
+                crop = sprites.body_columns(self._flat(sprite, side))
+                if crop:
+                    self.crops[("edge", o["x"], o["y"], o["z"], side)] = crop
+            crops.append(crop)
+        nudge = self._layer(o, sides, how)
+        ob = self.place("edge", sprite, o, nudge, extra=(tuple(sides), tuple(crops)),
+                        meta={"pz_kind": "edge", "pz_role": role, "pz_edge": ",".join(sides),
+                              "pz_cut": self.cut_flag(o, sides), "pz_fixed": bool(self.fix),
+                              "pz_key": f"area:edge:{sprite}:{''.join(sides)}"})
+        if not shadow:
+            ob.visible_shadow = False
+        return ob
+
+    def add_object(self, o):
+        kind = self.classify(o)
+        s = o["sprite"]
+        extras = list(o["extras"])
+        try:
+            if kind == "missing":
+                self.skip("sprite not found in the game or mod tile packs", s); return
+            if kind == "roof_trim":
+                self.skip("roof trim / ridge piece without a rule yet (not placed)", s); return
+            if kind == "unknown_wall":
+                self.skip("wall-like piece without a rule (not placed)", s); return
+            if kind == "tree":
+                t = trees.identify(s)
+                season, used = trees.season(t, extras)
+                if used:
+                    extras.remove(used)
+                key = trees.model_key(self.tree_dir, t, o["x"], o["y"], season)
+                if not key:
+                    self.skip("tree model not found", s); return
+                img = self.C.index.image(s) if s in self.C.index.sprites else None
+                height = (sprites.bbox(img)[3] - sprites.bbox(img)[1]) / (78.4 * img.shape[1] / 128.0) if img is not None else 6.0
+                sc = Matrix.Scale(max(height, 0.5), 4)
+                rot = Matrix.Rotation(math.radians(trees.rotation_deg(o["x"], o["y"])), 4, 'Z')
+                self.place("tree", key, o, rot @ sc, meta={"pz_kind": "tree", "pz_key": "tree:" + key})
+                self.counts["tree"] += 1
+            elif kind == "floor":
+                self.add_floor(o, s)
+                self.counts["floor"] += 1
+            elif kind == "roof":
+                self.place("roof", s, o, meta={"pz_kind": "roof", "pz_key": f"area:roof:{s}"})
+                self.counts["roof"] += 1
+            elif kind == "stairs":
+                self.place("stairs", s, o, extra=o["type"], meta={"pz_kind": "stairs", "pz_key": f"area:stairs:{s}"})
+                self.counts["stairs"] += 1
+            elif kind == "post":
+                self.place("post", s, o, meta={"pz_kind": "post", "pz_cut": self.cut_flag(o, ("n", "w")),
+                                                "pz_key": f"area:post:{s}"})
+                self.counts["post"] += 1
+            elif kind == "edge":
+                sides = edge_sides(o)
+                if o["object"] == "Door" and "open" in o["state"]:
+                    sides = (sprites.wall_side(self.C.index.image(s)),)
+                role = "wall" if o["flags"] & MAIN_WALL else "attached"
+                self.add_edge(o, s, sides, role, "front")
+                self.counts["wall" if role == "wall" else "attached"] += 1
+            else:
+                meta = {"pz_kind": kind, "pz_key": s}
+                self.place(kind, s, o, meta=meta)
+                self.counts[kind] += 1
+        except Exception as err:            # a piece the converter can't make: report it, keep building
+            self.skip(f"could not convert ({err.__class__.__name__}: {err})"[:90], s)
+            return
+        for extra in extras:
+            self.add_extra(extra, kind, o)
+
+    def add_floor(self, o, sprite):
+        key = (o["x"], o["y"], o["z"])
+        n = self.stack.get(key, 0)
+        self.place("floor", sprite, o, Matrix.Translation((0, 0, LAYER * (n + 1))),
+                   meta={"pz_kind": "floor", "pz_key": f"area:floor:{sprite}"})
+        self.stack[key] = n + 1
+
+    def add_extra(self, sprite, parent_kind, o):
         if sprite not in self.C.index.sprites:
             self.skip("overlay sprite not found", sprite); return
         try:
             if parent_kind == "floor":
-                key = (o["x"], o["y"], o["z"])
-                n = self.stack.get(key, 0)
-                self.place("floor", sprite, o, Matrix.Translation((0, 0, LAYER * (n + 1))))
-                self.stack[key] = n + 1
-            elif parent_kind.startswith("wall"):
-                d = LAYER * i
-                nudge = {"wall_n": (0, -d, 0), "wall_w": (d, 0, 0), "wall_nw": (d, -d, 0)}[parent_kind]
-                self.place(parent_kind, sprite, o, Matrix.Translation(nudge))
+                self.add_floor(o, sprite)
+            elif parent_kind == "edge":
+                sides = edge_sides(o)
+                self.add_edge(o, sprite, sides, "overlay", overlay_kind(sprite), shadow=False)
+            elif parent_kind == "piece":
+                self.place("piece", sprite, o, meta={"pz_kind": "piece", "pz_key": sprite})
             else:
-                self.skip("overlay on a 3D piece (not placed)", sprite)
+                self.skip("overlay on a 3D piece (not placed)", sprite); return
+            self.counts["overlay"] += 1
         except Exception as err:
             self.skip(f"could not convert ({err.__class__.__name__})", sprite)
 
@@ -196,12 +385,17 @@ class Builder:
         ob.matrix_world = Matrix.Translation((self.ox + (v["x"] - self.x1), self.oy - (v["y"] - self.y1),
                                               self.oz + v["z"] * LEVEL_M)) @ Matrix.Rotation(yaw, 4, 'Z') @ base
         ob["pz_vehicle"] = v["script"]
+        ob["pz_kind"] = "vehicle"
+        ob["pz_key"] = key
+        ob["pz_level"] = z
         self.coll(z).objects.link(ob)
         self.counts["vehicle"] += 1
 
     # ------------------------------------------------------------ run
     def run(self):
         objs = [o for o in self.d["objects"] if self.z_from <= o["z"] <= self.z_to]
+        # main walls first on every tile, so the pieces after them on the same edge use the wall's crop and layers
+        objs.sort(key=lambda o: (o["z"], o["y"], o["x"], 0 if o["flags"] & MAIN_WALL else 1))
         total = len(objs) + len(self.d["vehicles"])
         for i, o in enumerate(objs):
             self.add_object(o)
@@ -217,15 +411,16 @@ class Builder:
 
     def summary(self):
         c = self.counts
-        text = (f"{self.name}: {c['model']} 3D models, {c['floor']} floor tiles, {c['wall']} wall panels, "
-                f"{c['piece']} other pieces, {c['vehicle']} vehicles")
+        text = (f"{self.name}: {c['wall']} walls, {c['attached']} doors/windows/fixtures, {c['roof']} roof tiles, "
+                f"{c['floor']} floor tiles, {c['model']} 3D models, {c['tree']} trees, {c['piece']} other, "
+                f"{c['vehicle']} vehicles")
         n = sum(sum(v.values()) for v in self.skipped.values())
         if n:
             text += f"; {n} skipped (see the system console)"
         return text
 
     def report(self):
-        lines = [self.summary()]
+        lines = [self.summary(), "  also: " + ", ".join(f"{v} {k}" for k, v in self.counts.items())]
         for reason, sp in sorted(self.skipped.items()):
             names = sorted(sp.items(), key=lambda kv: -kv[1])
             lines.append(f"  skipped - {reason}: {sum(sp.values())} ("
@@ -234,3 +429,118 @@ class Builder:
         if end and end["missing"]:
             lines.append(f"  the export says {end['missing']} tiles were not loaded in-game")
         return lines
+
+
+# ---------------------------------------------------------------- tools for scenes already built
+
+CUT_M = 0.4         # cut / lowered walls keep this much height
+
+
+def apply_walls(objects, mode, show_roofs=True, top_floor=31):
+    """Walls FULL / CUT (only walls between the camera and a room, like the game) / DOWN (all), roofs and floors above
+    top_floor hidden. Works on objects the importer tagged."""
+    n = 0
+    for ob in objects:
+        kind = ob.get("pz_kind")
+        if not kind:
+            continue
+        hidden = ob.get("pz_level", 0) > top_floor or (kind == "roof" and not show_roofs)
+        sz = 1.0
+        if kind in ("edge", "post"):
+            if mode == "DOWN" or (mode == "CUT" and ob.get("pz_cut")):
+                if ob.get("pz_role") == "attached":
+                    hidden = True
+                else:
+                    sz = CUT_M / LEVEL_M
+        ob.hide_viewport = hidden
+        ob.hide_render = hidden
+        if kind in ("edge", "post"):
+            ob.scale.z = sz
+        n += 1
+    return n
+
+
+def _fixer():
+    b = Builder.__new__(Builder)
+    b.C, b.crops = service.ctx(), {}
+    return b
+
+
+def unfixed(objects):
+    """sprite -> count of edge pieces imported without the wall-gap fix."""
+    out = {}
+    for ob in objects:
+        if ob.get("pz_kind") == "edge" and not ob.get("pz_fixed"):
+            out[ob["pz_sprite"]] = out.get(ob["pz_sprite"], 0) + 1
+    return out
+
+
+def fix_walls(objects, sprites_to_fix, all_objects):
+    """Crop the ticked sprites' panels to their edge's main-wall art and stretch it to the full metre."""
+    b = _fixer()
+    mains = {}
+    for ob in all_objects:
+        if ob.get("pz_kind") == "edge" and ob.get("pz_role") == "wall":
+            for side in ob["pz_edge"].split(","):
+                mains.setdefault((ob["pz_tile"], side), ob["pz_sprite"])
+    cache, n = {}, 0
+    for ob in objects:
+        if ob.get("pz_kind") != "edge" or ob.get("pz_fixed") or ob["pz_sprite"] not in sprites_to_fix:
+            continue
+        sides = tuple(ob["pz_edge"].split(","))
+        crops = []
+        for side in sides:
+            main = mains.get((ob["pz_tile"], side))
+            crops.append(sprites.body_columns(b._flat(main, side)) if main else None)
+        k = (ob["pz_sprite"], sides, tuple(crops))
+        if k not in cache:
+            cache[k] = b._edge_mesh(ob["pz_sprite"], sides, crops)
+        ob.data = cache[k]
+        ob["pz_fixed"] = True
+        n += 1
+    return n
+
+
+LIB_CATALOG = {"floor": "Floors", "edge": "Buildings", "roof": "Buildings", "post": "Buildings", "stairs": "Buildings",
+               "tree": "Vegetation"}
+
+
+def library_status(objects):
+    """[(key, kind, count, in_library)] for the pieces among objects."""
+    L = service.lib()
+    seen = {}
+    for ob in objects:
+        k = ob.get("pz_key")
+        if k:
+            e = seen.setdefault(k, [ob.get("pz_kind", ""), 0])
+            e[1] += 1
+    return [(k, kind, n, L.has(k)) for k, (kind, n) in sorted(seen.items())]
+
+
+def add_to_library(keys, objects):
+    """Save the ticked missing pieces: our own meshes (area:/tree: keys) as they are, others through the converter."""
+    L = service.lib()
+    by_key = {}
+    for ob in objects:
+        if ob.get("pz_key") in keys:
+            by_key.setdefault(ob["pz_key"], ob)
+    added = 0
+    for k in keys:
+        if L.has(k) or k not in by_key:
+            continue
+        src = by_key[k]
+        if k.startswith(("area:", "tree:")):
+            tmp = bpy.data.collections.new("pzss_libsave")
+            try:
+                ob = bpy.data.objects.new(k.replace(":", "_")[:60], src.data)
+                tmp.objects.link(ob)
+                sprite = src.get("pz_sprite", "")
+                prev = convert.preview_png(service.ctx(), sprite) if sprite in service.ctx().index.sprites else None
+                L.save(k, ob, LIB_CATALOG.get(src.get("pz_kind"), "Other"), src.get("pz_kind", "piece"), prev)
+                bpy.data.objects.remove(ob, do_unlink=True)
+            finally:
+                bpy.data.collections.remove(tmp)
+        else:
+            service.add_to_library(k)
+        added += 1
+    return added

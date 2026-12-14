@@ -13,7 +13,7 @@ import tempfile
 import numpy as np
 
 PNG_SIG = b"\x89PNG\r\n\x1a\n"
-GAME_PACKS = ("Tiles2x.pack", "Tiles2x.floor.pack", "JumboTrees2x.pack", "JumboTreesBigs2x.pack")
+GAME_PACKS = ("Overlays2x.pack", "Tiles2x.pack", "Tiles2x.floor.pack", "JumboTrees2x.pack", "JumboTreesBigs2x.pack")
 
 
 def _png_length(f, start):
@@ -197,11 +197,65 @@ def wall(full, side=None, scale=2):
     half = W / 2.0
     ow, oh = int(72 * scale), int(WALL_H * scale)
     u, v = np.meshgrid((np.arange(ow) + 0.5) / ow, (np.arange(oh) + 0.5) / oh)
-    if side == "w":
+    if side in ("w", "e"):            # west edge: SW -> NW; east edge: SE -> NE (the west edge moved half a tile down-right)
         sx, sy = u * half, (half / 2) * (1 - u) + v * WALL_H
-    else:
+        if side == "e":
+            sx, sy = sx + half, sy + half / 2
+    else:                             # north edge: NW -> NE; south edge: SW -> SE (moved half a tile down-left)
         sx, sy = half + u * half, (half / 2) * u + v * WALL_H
+        if side == "s":
+            sx, sy = sx - half, sy + half / 2
     return _sample(full, sx, sy), side
+
+
+def body_columns(img, min_fill=0.03):
+    """(first, last) column of a flattened wall's body (middle 70% of the height), or None."""
+    h = img.shape[0]
+    part = img[int(h * 0.15):int(h * 0.85)]
+    cols = np.nonzero((part[:, :, 3] > 127).sum(axis=0) > min_fill * part.shape[0])[0]
+    return (int(cols[0]), int(cols[-1])) if len(cols) else None
+
+
+def post(full):
+    """A thin upright post sprite (the WallSE corner pillar) -> (strip texture, width m, height m, base m)."""
+    x0, y0, x1, y1 = bbox(full)
+    H, W = full.shape[:2]
+    k = W / 128.0
+    strip = np.ascontiguousarray(full[y0:y1, x0:x1])
+    return strip, max((x1 - x0) / (90.5 * k), 0.02), (y1 - y0) / (78.4 * k), ((H - W / 2) - y1) / (78.4 * k)
+
+
+def roof(full, size=128):
+    """A sloped roof tile -> (texture, heights) or None. The outline's four corner points give the height of each tile
+    corner (screen x of a corner doesn't depend on its height): left = SW, right = NE, top of the middle column = NW,
+    bottom = SE. heights in metres above the floor of the roof's level: {"nw","ne","sw","se"}. None when the piece
+    doesn't cover the whole tile (trim, ridge caps): those stay cards."""
+    H, W = full.shape[:2]
+    a = full[:, :, 3] > 127
+    cols = np.nonzero(a.any(axis=0))[0]
+    if not len(cols) or cols[0] > W * 0.06 or cols[-1] < W * 0.94:
+        return None
+    half, k = W // 2, W / 128.0
+
+    def rows(c0, c1):
+        r = np.nonzero(a[:, c0:c1].any(axis=1))[0]
+        return r
+    left, right, mid = rows(cols[0], cols[0] + 3), rows(cols[-1] - 2, cols[-1] + 1), rows(half - 1, half + 1)
+    if not (len(left) and len(right) and len(mid)):
+        return None
+    px = {"sw": (H - W / 4) - left.mean(), "ne": (H - W / 4) - right.mean(),
+          "nw": (H - W / 2) - mid.min(), "se": H - mid.max()}
+    m = {c: v / (78.4 * k) for c, v in px.items()}
+    if min(m.values()) < -0.4 or max(m.values()) > 4.0:
+        return None
+    g = (np.arange(size) + 0.5) / size
+    u, v = np.meshgrid(g, g)                       # u east, v south; row 0 = north
+    z = px["nw"] * (1 - u) * (1 - v) + px["ne"] * u * (1 - v) + px["sw"] * (1 - u) * v + px["se"] * u * v
+    sx = half + (u - v) * half
+    sy = (H - W / 2) + (u + v) * (W / 4) - z
+    out = _sample(full, sx, sy).copy()
+    out[:, :, 3] = np.where(out[:, :, 3] > 0, 255, 0)
+    return out, m
 
 
 def crop_columns(img, min_fill=0.03, body=False):

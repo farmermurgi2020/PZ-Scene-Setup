@@ -46,3 +46,12 @@ details, server names, local paths, or images of players' characters in it.
   roofs skipped until batch 2; vehicle yaw sign is a guess, `VEH_TURN_SIGN`), `ui_area.py` (panel "Import area", timer
   build). Headless test 2026-12-13 on 2 real exports: 1,241 objects in 33 s, 1,503 in 56 s (first run builds the library).
   Plan: `docs/step3_plan.md`. The mod: `D:\PZ Modding Projects\FMG-PZ2Blender-Area-Export`.
+- 0.4.1 (step 3, batch 2): every exported flag has a rule (area_build docstring): trees from TREE in 3D (`trees.py`,
+  rules read from its jar), sloped roofs measured from the sprite outline (`sprites.roof`), stairs ramps, WallSE corner
+  posts (`sprites.post`, NW corner), E/S edges (curtains), open doors by the sprite's side; roof trim and wall-like pieces
+  without a rule are reported, never placed as a centred panel. No shared planes: per-edge layers 4 mm apart (trim to
+  the room side, dirt outside, overlays no shadow) - coplanar layers rendered black. Gap fix: edge panels cropped to the
+  edge's main-wall art columns (`sprites.body_columns`). Overlays2x.pack indexed. Viewpoint bush leaves cut out by alpha
+  (`viewpoint.cutout`, also applied on library load). Tools: Game view / game camera, Walls Full/Cutaway/Down + roofs +
+  top floor (`apply_walls`, pz_cut = a room behind the edge seen from the SE), Wall fix (imports with the fix off),
+  Library check + Add missing (area:/tree: keys saved as meshes). Headless test 2026-12-13: 1,283 objects in 27 s.

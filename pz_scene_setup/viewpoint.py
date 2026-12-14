@@ -40,6 +40,17 @@ def index(vs_dir):
     return _IDX[vs_dir]
 
 
+def cutout(m):
+    """Cut the material out by its texture's alpha (leaf cards on bushes); pieces saved before 0.4.1 lacked it."""
+    if not (m and m.node_tree):
+        return
+    bsdf = next((n for n in m.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
+    tex = next((n for n in m.node_tree.nodes if n.type == "TEX_IMAGE"), None)
+    if bsdf and tex and not bsdf.inputs["Alpha"].is_linked:
+        m.node_tree.links.new(tex.outputs["Alpha"], bsdf.inputs["Alpha"])
+        m.surface_render_method = "DITHERED"
+
+
 def has(vs_dir, sprite):
     return sprite in index(vs_dir)[0]
 
@@ -78,6 +89,7 @@ def mesh(vs_dir, key):
                         im.name = "VS_" + key[:40]
                         n.image = im
                     n.interpolation = "Closest"      # voxel art: keep the pixels crisp
+            cutout(m)
             m.use_backface_culling = False
     bpy.data.objects.remove(ob, do_unlink=True)
     for o in new[1:]:

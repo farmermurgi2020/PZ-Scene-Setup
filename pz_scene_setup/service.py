@@ -160,6 +160,9 @@ def piece(key, coll, exact=False):
     add_to_library(key)
     L = lib()
     ob = L.load(key, coll)
+    if ob.type == 'MESH' and not key.startswith("vehicle:"):
+        for m in ob.data.materials:
+            viewpoint.cutout(m)
     if exact:
         _, turn, move = L.resolve(key)
         ob.matrix_world = Matrix.Translation(move) @ Matrix.Rotation(turn, 4, 'Z')

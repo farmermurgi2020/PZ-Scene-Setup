@@ -1,10 +1,12 @@
 """Import area panel: pick an export (this PC / hosted game, or downloaded from a dedicated server over SFTP),
 choose floors, Import at the 3D cursor. The build runs a slice per timer tick so Blender stays usable."""
+import math
 import os
 import threading
 import traceback
 
 import bpy
+from mathutils import Euler, Vector
 
 from . import area, area_build, library
 
@@ -159,7 +161,8 @@ class PZSS_OT_area_import(bpy.types.Operator):
         name = os.path.splitext(os.path.basename(path))[0]
         z1, z2 = sorted((wm.pzss_area_z_from, wm.pzss_area_z_to))
         _status(f"{name}: loading the tile index (first time takes a while)")
-        b = area_build.Builder(data, name, tuple(context.scene.cursor.location), z1, z2, _status)
+        b = area_build.Builder(data, name, tuple(context.scene.cursor.location), z1, z2, _status,
+                               fix_gaps=wm.pzss_area_fix_gaps)
         steps = b.run()
         _JOB["busy"] = True
 
@@ -181,6 +184,128 @@ class PZSS_OT_area_import(bpy.types.Operator):
             _status(b.summary())
             return None
         bpy.app.timers.register(tick, first_interval=0.05)
+        return {'FINISHED'}
+
+
+def _scope(context):
+    """Selected objects that came from an import, else every imported object in the scene."""
+    sel = [o for o in context.selected_objects if o.get("pz_kind")]
+    return sel or [o for o in context.scene.objects if o.get("pz_kind")]
+
+
+GAME_ROT = (math.radians(60), 0.0, math.radians(45))     # the game's view: from the south-east, 2:1 (30 deg down)
+
+
+class PZSS_OT_game_view(bpy.types.Operator):
+    """Look at the scene like the game: orthographic, from the south-east, 30 degrees down. Camera: add a render
+camera with that view, aimed at the selection (or the 3D cursor)"""
+    bl_idname = "pzss.game_view"
+    bl_label = "Game view"
+    camera: bpy.props.BoolProperty(default=False, options={'SKIP_SAVE'})
+
+    def execute(self, context):
+        rot = Euler(GAME_ROT)
+        sel = [o for o in context.selected_objects if o.type == 'MESH']
+        if sel:
+            pts = [o.matrix_world.translation for o in sel]
+            target = sum(pts, Vector()) / len(pts)
+        else:
+            target = context.scene.cursor.location.copy()
+        if self.camera:
+            cam = bpy.data.objects.new("PZ Game Camera", bpy.data.cameras.new("PZ Game Camera"))
+            cam.data.type = 'ORTHO'
+            cam.data.ortho_scale = 30
+            cam.data.clip_end = 500
+            cam.rotation_euler = rot
+            cam.location = target - (rot.to_matrix() @ Vector((0, 0, -1))) * 80
+            context.scene.collection.objects.link(cam)
+            context.scene.camera = cam
+            _status("Game camera added and set as the scene camera (numpad 0 to look through it)")
+            return {'FINISHED'}
+        r3d = context.space_data.region_3d if context.space_data and context.space_data.type == 'VIEW_3D' else None
+        if not r3d:
+            self.report({'ERROR'}, "Use this from the 3D viewport's sidebar"); return {'CANCELLED'}
+        r3d.view_perspective = 'ORTHO'
+        r3d.view_rotation = rot.to_quaternion()
+        r3d.view_location = target
+        return {'FINISHED'}
+
+
+class PZSS_OT_walls(bpy.types.Operator):
+    """Apply the Walls setting, roofs and top floor to the imported area(s) (selected objects, or all of them)"""
+    bl_idname = "pzss.walls"
+    bl_label = "Apply walls"
+
+    def execute(self, context):
+        wm = context.window_manager
+        n = area_build.apply_walls(_scope(context), wm.pzss_walls_mode, wm.pzss_show_roofs, wm.pzss_top_floor)
+        _status(f"Walls {wm.pzss_walls_mode.lower()}: {n} pieces updated")
+        return {'FINISHED'}
+
+
+def _walls_changed(self, context):
+    bpy.ops.pzss.walls()
+
+
+class PZSS_Row(bpy.types.PropertyGroup):
+    info: bpy.props.StringProperty()
+    use: bpy.props.BoolProperty(default=True)
+
+
+class PZSS_OT_wall_fix(bpy.types.Operator):
+    """Find: list the wall pieces imported without the gap fix (selected objects, or all). Fix: crop the ticked ones to
+their wall's art and stretch it to the full tile, for every copy"""
+    bl_idname = "pzss.wall_fix"
+    bl_label = "Wall fix"
+    action: bpy.props.EnumProperty(items=[("FIND", "Find", ""), ("FIX", "Fix", "")])
+
+    def execute(self, context):
+        wm = context.window_manager
+        objs = _scope(context)
+        if self.action == "FIND":
+            wm.pzss_wallfix.clear()
+            for sprite, n in sorted(area_build.unfixed(objs).items()):
+                r = wm.pzss_wallfix.add()
+                r.name, r.info = sprite, f"{n}x"
+            _status(f"Wall fix: {len(wm.pzss_wallfix)} wall piece(s) can be fixed" if len(wm.pzss_wallfix)
+                    else "Wall fix: nothing to fix (imported with Fix wall gaps on)")
+            return {'FINISHED'}
+        todo = {r.name for r in wm.pzss_wallfix if r.use}
+        n = area_build.fix_walls(objs, todo, [o for o in context.scene.objects if o.get("pz_kind") == "edge"])
+        wm.pzss_wallfix.clear()
+        _status(f"Wall fix: {n} piece(s) fixed")
+        return {'FINISHED'}
+
+
+class PZSS_OT_lib_check(bpy.types.Operator):
+    """Check: compare the imported pieces (selected objects, or all) with the PZ Assets library. Add: save the ticked
+missing pieces into the library"""
+    bl_idname = "pzss.lib_check"
+    bl_label = "Library check"
+    action: bpy.props.EnumProperty(items=[("CHECK", "Check", ""), ("ADD", "Add", "")])
+
+    def execute(self, context):
+        wm = context.window_manager
+        objs = _scope(context)
+        if self.action == "CHECK":
+            rows = area_build.library_status(objs)
+            wm.pzss_libmiss.clear()
+            for key, kind, n, has in rows:
+                if not has:
+                    r = wm.pzss_libmiss.add()
+                    r.name, r.info = key, f"{kind}, {n}x"
+            have = sum(1 for r in rows if r[3])
+            _status(f"Library check: {len(rows)} different pieces in {len(objs)} objects - {have} in the library, "
+                    f"{len(rows) - have} missing")
+            return {'FINISHED'}
+        keys = [r.name for r in wm.pzss_libmiss if r.use]
+        try:
+            n = area_build.add_to_library(keys, objs)
+        except Exception as err:
+            traceback.print_exc()
+            self.report({'ERROR'}, f"Library: {err}"); return {'CANCELLED'}
+        wm.pzss_libmiss.clear()
+        _status(f"Library: {n} piece(s) added")
         return {'FINISHED'}
 
 
@@ -210,13 +335,52 @@ class PZSS_PT_area(bpy.types.Panel):
         big = lay.column()
         big.scale_y = 1.3
         big.operator("pzss.area_import", text="Import at the 3D cursor", icon='OUTLINER_COLLECTION')
+        lay.prop(wm, "pzss_area_fix_gaps")
         if wm.pzss_area_status:
             lay.box().label(text=wm.pzss_area_status, icon='TIME' if _busy() else 'INFO')
 
+        box = lay.box()
+        box.label(text="View", icon='VIEW_CAMERA')
+        row = box.row(align=True)
+        row.operator("pzss.game_view", text="Game view", icon='VIEW_ORTHO').camera = False
+        row.operator("pzss.game_view", text="Add game camera", icon='CAMERA_DATA').camera = True
+        box.prop(wm, "pzss_walls_mode", expand=True)
+        row = box.row(align=True)
+        row.prop(wm, "pzss_show_roofs")
+        row.prop(wm, "pzss_top_floor")
+        box.label(text="Works on the selection, or every imported piece", icon='INFO')
 
-CLASSES = (PZSS_OT_area_list, PZSS_OT_area_fetch, PZSS_OT_area_import, PZSS_PT_area)
+        box = lay.box()
+        row = box.row()
+        row.label(text="Wall fix", icon='MOD_EDGESPLIT')
+        row.operator("pzss.wall_fix", text="Find").action = "FIND"
+        for r in wm.pzss_wallfix:
+            rr = box.row(align=True)
+            rr.prop(r, "use", text=r.name)
+            rr.label(text=r.info)
+        if len(wm.pzss_wallfix):
+            box.operator("pzss.wall_fix", text=f"Fix {sum(r.use for r in wm.pzss_wallfix)} ticked").action = "FIX"
+
+        box = lay.box()
+        row = box.row()
+        row.label(text="Library check", icon='ASSET_MANAGER')
+        row.operator("pzss.lib_check", text="Check").action = "CHECK"
+        for r in list(wm.pzss_libmiss)[:40]:
+            rr = box.row(align=True)
+            rr.prop(r, "use", text=r.name)
+            rr.label(text=r.info)
+        if len(wm.pzss_libmiss) > 40:
+            box.label(text=f"... and {len(wm.pzss_libmiss) - 40} more (all ticked)")
+        if len(wm.pzss_libmiss):
+            box.operator("pzss.lib_check", text=f"Add {sum(r.use for r in wm.pzss_libmiss)} missing to the library",
+                         icon='ADD').action = "ADD"
+
+
+CLASSES = (PZSS_Row, PZSS_OT_area_list, PZSS_OT_area_fetch, PZSS_OT_area_import, PZSS_OT_game_view, PZSS_OT_walls,
+           PZSS_OT_wall_fix, PZSS_OT_lib_check, PZSS_PT_area)
 WM_PROPS = ("pzss_area_src", "pzss_area_profile", "pzss_area_file", "pzss_area_z_from", "pzss_area_z_to",
-            "pzss_area_status")
+            "pzss_area_status", "pzss_area_fix_gaps", "pzss_walls_mode", "pzss_show_roofs", "pzss_top_floor",
+            "pzss_wallfix", "pzss_libmiss")
 
 
 def register():
@@ -232,6 +396,18 @@ def register():
     wm.pzss_area_z_from = bpy.props.IntProperty(name="Floors from", default=-32, min=-32, max=31)
     wm.pzss_area_z_to = bpy.props.IntProperty(name="Floors to", default=31, min=-32, max=31)
     wm.pzss_area_status = bpy.props.StringProperty()
+    wm.pzss_area_fix_gaps = bpy.props.BoolProperty(
+        name="Fix wall gaps", default=True,
+        description="Crop every wall panel to its wall's art and stretch it to the full tile, so walls meet without gaps")
+    wm.pzss_walls_mode = bpy.props.EnumProperty(name="Walls", items=[
+        ("FULL", "Full", "Every wall at full height (outside shots)"),
+        ("CUT", "Cutaway", "Lower the walls between the camera (south-east) and a room, like the game"),
+        ("DOWN", "Down", "Every wall lowered")], default="FULL", update=_walls_changed)
+    wm.pzss_show_roofs = bpy.props.BoolProperty(name="Roofs", default=True, update=_walls_changed)
+    wm.pzss_top_floor = bpy.props.IntProperty(name="Top floor", default=31, min=-32, max=31, update=_walls_changed,
+                                              description="Hide every floor above this one")
+    wm.pzss_wallfix = bpy.props.CollectionProperty(type=PZSS_Row)
+    wm.pzss_libmiss = bpy.props.CollectionProperty(type=PZSS_Row)
 
 
 def unregister():
