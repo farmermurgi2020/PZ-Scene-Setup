@@ -6,7 +6,7 @@ hosted from this PC, the server's Zomboid folder (PineHosting: .cache) for a ded
 File (FORMAT 1, tab separated): header lines FMGPZ2B/game/map/mods/area/columns, then
   O x y z sprite object type flags state room extras     (flags/state ","-separated, extras ";"-separated)
   V script x y z angleX angleY angleZ skin hue saturation value
-  I item x y z
+  I item x y z [turn texture]   (turn in degrees, clothing texture variant or -1; mod 0.1.1+)
 and a last line  end objects vehicles items missing zLow zHigh.
 """
 import datetime
@@ -100,7 +100,9 @@ def read(path):
                                      "ay": _f(p[6]), "az": _f(p[7]), "skin": int(p[8]),
                                      "hsv": (_f(p[9]), _f(p[10]), _f(p[11]))})
                 elif tag == "I" and len(p) >= 5:
-                    items.append({"item": p[1], "x": _f(p[2]), "y": _f(p[3]), "z": _f(p[4])})
+                    items.append({"item": p[1], "x": _f(p[2]), "y": _f(p[3]), "z": _f(p[4]),
+                                  "rot": _f(p[5]) if len(p) > 5 else 0.0,
+                                  "tex": int(p[6]) if len(p) > 6 and p[6].lstrip("-").isdigit() else -1})
                 elif tag == "FMGPZ2B":
                     head["format"] = int(p[1])
                 elif tag in ("game", "map"):

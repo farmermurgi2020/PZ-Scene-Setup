@@ -31,7 +31,7 @@ import bpy
 import numpy as np
 from mathutils import Matrix, Vector
 
-from . import convert, service, sprites, trees, viewpoint
+from . import convert, items, service, sprites, trees, viewpoint
 
 LEVEL_M = sprites.WALL_M
 LAYER = 0.004
@@ -118,7 +118,7 @@ class Builder:
         self.models, self.posts = [], []
         self._learn_faces()
         self.counts = {k: 0 for k in ("model", "tree", "floor", "roof", "wall", "attached", "overlay", "post",
-                                       "stairs", "piece", "plant", "vehicle")}
+                                       "stairs", "piece", "plant", "vehicle", "item")}
         self.skipped = {}
         self.root = bpy.data.collections.new("AREA_" + name)
         bpy.context.scene.collection.children.link(self.root)
@@ -576,10 +576,37 @@ class Builder:
                 self.add_vehicle(v)
         self.cut_posts()
         self.pushed = self.keep_out_of_walls()
-        if self.d["items"]:
-            self.skip("ground items (not placed yet)", f"{len(self.d['items'])} items")
+        for it in self.d["items"]:
+            if self.z_from <= int(math.floor(it["z"])) <= self.z_to:
+                self.add_item(it)
         service.save_shape_cache()
         yield None
+
+    def add_item(self, it):
+        """An item lying in the world, as its 3D model, where and how the game has it."""
+        k = (it["item"], it["tex"])
+        if k not in self.meshes:
+            info = items.resolve(it["item"], it["tex"], self.C.media_roots)
+            if isinstance(info, str):
+                self.meshes[k] = info
+            else:
+                try:
+                    self.meshes[k] = items.mesh(info, lambda path: convert.material(path))
+                except Exception as err:
+                    self.meshes[k] = f"could not build ({err.__class__.__name__})"
+        me = self.meshes[k]
+        if isinstance(me, str):
+            self.skip("ground item: " + me, it["item"]); return
+        z = int(math.floor(it["z"]))
+        ob = bpy.data.objects.new("PZI_" + it["item"].split(".")[-1], me)
+        ob.matrix_world = Matrix.Translation((self.ox + (it["x"] - self.x1), self.oy - (it["y"] - self.y1),
+                                              self.oz + it["z"] * LEVEL_M)) @ items.turn(it["rot"])
+        ob["pz_item"] = it["item"]
+        ob["pz_kind"] = "item"
+        ob["pz_level"] = z
+        ob["pz_tile"] = f"{int(it['x'])},{int(it['y'])},{z}"
+        self.coll(z).objects.link(ob)
+        self.counts["item"] += 1
 
     def cut_posts(self):
         """A corner post goes down in Cutaway only when every wall meeting at its corner goes down."""
@@ -621,7 +648,7 @@ class Builder:
         c = self.counts
         text = (f"{self.name}: {c['wall']} walls, {c['attached']} doors/windows/fixtures, {c['roof']} roof tiles, "
                 f"{c['floor']} floor tiles, {c['model']} 3D models, {c['tree']} trees, {c['plant']} grass/plant tufts, "
-                f"{c['piece']} other, {c['vehicle']} vehicles")
+                f"{c['piece']} other, {c['vehicle']} vehicles, {c['item']} ground items")
         n = sum(sum(v.values()) for v in self.skipped.values())
         if n:
             text += f"; {n} skipped (see the system console)"

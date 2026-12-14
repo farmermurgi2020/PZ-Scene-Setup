@@ -68,3 +68,10 @@ details, server names, local paths, or images of players' characters in it.
   without a model are tufts of three cards 60 degrees apart (Viewpoint itself grows grass on the GPU; no grass models
   exist in the Viewpoint mods). Mod 0.1.1 writes exact room keys (`name@x,y,z#bx,by`); 0.1.0 room IDs lost precision.
   Headless test 2026-12-13: 1,283 objects in 18 s.
+- 0.5.1: ground items placed as their 3D models (`items.py`: item script WorldStaticModel/StaticModel -> model
+  script mesh/texture/scale; clothes on the ground take the item's texture variant from its clothing XML; size = mesh
+  units x scale x 0.0415 m, measured on a pillow 0.55 m and a school bag 0.40 m; turn from the mod's `I` line, sign
+  not yet checked in-game). Roofs for the next batch: Viewpoint's `roof-pieces.txt` (in its jar) gives every roof tile's
+  kind/facing/steps (0.412 m per tile at 6 steps a storey) - use it instead of the outline measurement (seams off by up
+  to 4 cm); mappers leave out gable walls the game camera can't see (west/north ends) - build them like Viewpoint's
+  RoofGables; roofs_accents_* trim.
