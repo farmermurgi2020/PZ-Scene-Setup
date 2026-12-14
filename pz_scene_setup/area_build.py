@@ -173,9 +173,10 @@ class Builder:
                     if ra:
                         c = paper.setdefault(ra, {})
                         c[(s, side)] = c.get((s, side), 0) + 1
-                elif ra or rb:
+                elif ra or rb:                 # walls whose outside is the face the camera sees count most
                     c = clad.setdefault(self.building(ra or rb), {})
-                    c[(s, side)] = c.get((s, side), 0) + 1
+                    plain = not (o["flags"] & {"DoorWallN", "DoorWallW", "WindowN", "WindowW"})   # not a door / window
+                    c[(s, side)] = c.get((s, side), 0) + (3 if rb and not ra else 1) * (2 if plain else 1)
         self.paper, self.clad = paper, clad
 
     @staticmethod
@@ -199,7 +200,7 @@ class Builder:
                 back = clad(ra)
             else:
                 front = paper(ra)
-                back = (sprite, side) if front else None
+                back = (sprite, side) if front else clad(ra)   # no wallpaper (a shed): the outside still matches
         elif rb and not ra:                  # outer wall seen from outside: its own art in front, the room's behind
             back = paper(rb) if not room_art(sprite) else None
         elif ra and rb and ra != rb:         # between two rooms: each side its own room's wallpaper
@@ -478,9 +479,12 @@ class Builder:
     def add_edge(self, o, sprite, side, role, how, shadow=True):
         edge = phys(o["x"], o["y"], o["z"], side)
         crop = self.crops.get(("edge",) + edge) if self.fix else None
-        if crop is None and self.fix and role == "wall":
-            crop = sprites.body_columns(self._flat(sprite, side))
-            if crop:
+        if crop is None and self.fix and role in ("wall", "trim"):
+            flat = self._flat(sprite, side)
+            # gable pieces and fascia boards are short: their tile span is the one every full wall has
+            short = role == "trim" or sprite.startswith("walls_exterior_roofs")
+            crop = (None if short else sprites.body_columns(flat)) or sprites.tile_span(flat, side)
+            if crop and role == "wall":
                 self.crops[("edge",) + edge] = crop
         front = back = None
         if role == "wall" and sprite.startswith("walls_") and side in ("n", "w"):
@@ -488,6 +492,8 @@ class Builder:
         nudge, hidden = self._layer(o, side, how)
         flip = role == "overlay" and hidden
         cut = self.cut_flag(edge)
+        if role == "trim":                 # a fascia board goes down with the wall under it; a free beam (porch) always
+            cut = self.walls_at.get(edge, self.walls_at.get(edge[:2] + (edge[2] - 1, edge[3]), True))
         if role == "wall":
             self.walls_at[edge] = self.walls_at.get(edge, False) or cut
             if sprite.startswith("walls_"):
@@ -750,7 +756,8 @@ class Builder:
                 ob = bpy.data.objects.new("PZA_gable", self.meshes[k])
                 ob.matrix_world = self.tile(x, y, z)
                 ob.update_tag()
-                ob["pz_kind"] = "gable"
+                ob["pz_kind"] = "gable"            # a wall: stays with Roofs off, goes down with the walls
+                ob["pz_cut"] = self.cut_flag(edge)
                 ob["pz_level"] = z
                 ob["pz_tile"] = f"{x},{y},{z}"
                 ob["pz_sprite"] = art[0]
@@ -835,9 +842,9 @@ def apply_walls(objects, mode, show_roofs=True, top_floor=31):
         kind = ob.get("pz_kind")
         if not kind:
             continue
-        hidden = ob.get("pz_level", 0) > top_floor or (kind in ("roof", "gable") and not show_roofs)
+        hidden = ob.get("pz_level", 0) > top_floor or (kind == "roof" and not show_roofs)
         sz = 1.0
-        if kind in ("edge", "post"):
+        if kind in ("edge", "post", "gable"):
             if mode == "DOWN" or (mode == "CUT" and ob.get("pz_cut")):
                 if ob.get("pz_role") in ("attached", "trim"):
                     hidden = True
@@ -845,7 +852,7 @@ def apply_walls(objects, mode, show_roofs=True, top_floor=31):
                     sz = CUT_M / LEVEL_M
         ob.hide_viewport = hidden
         ob.hide_render = hidden
-        if kind in ("edge", "post"):
+        if kind in ("edge", "post", "gable"):
             ob.scale.z = sz
         n += 1
     return n

@@ -83,3 +83,10 @@ details, server names, local paths, or images of players' characters in it.
   the tile across has no roof / flat roof / floor at that level, no wall there but a wall below, the edge is filled up
   to the roof line with the building's cladding (map makers leave out the walls the game camera never sees). Hidden
   roof sides that map makers built flat (or left out) are not completed: that would need mirroring the seen slopes.
+- 0.6.1 (roof batch fixes): gable ends are walls (stay with Roofs off, lowered by Down / Cutaway like a wall); fascia
+  boards go down with the wall on their edge, and free-standing ones (porch beams) go down in Cutaway too. Short pieces
+  (`walls_exterior_roofs_*` gable triangles, trim) use the tile span every full wall has (`sprites.tile_span`: n 0-134,
+  w 4-143 of 144 columns) instead of a body crop: the body crop squashed low triangles into rectangles, and no crop
+  left a 6 cm gap at each piece's end. `body_columns` returns None for a body under half the width. Cladding: walls
+  whose outside is the face the camera sees count 3x, plain walls 2x over door / window walls; a room without
+  wallpaper (a shed) still gets the cladding on its outer faces.

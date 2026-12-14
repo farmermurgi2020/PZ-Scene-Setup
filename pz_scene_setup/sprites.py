@@ -213,7 +213,21 @@ def body_columns(img, min_fill=0.03):
     h = img.shape[0]
     part = img[int(h * 0.15):int(h * 0.85)]
     cols = np.nonzero((part[:, :, 3] > 127).sum(axis=0) > min_fill * part.shape[0])[0]
-    return (int(cols[0]), int(cols[-1])) if len(cols) else None
+    if not len(cols) or cols[-1] - cols[0] + 1 < img.shape[1] * 0.5:
+        return None             # a short piece (a gable's low triangle) has no full-height body: keep it whole
+    return int(cols[0]), int(cols[-1])
+
+
+def tile_span(img, side):
+    """(first, last) column the tile's edge covers in a flattened n / w wall (the span every full wall's body has:
+    n 0-134, w 4-143 of 144). For short pieces (gable triangles, fascia boards) that have no full-height body."""
+    W = img.shape[1]
+    k = W / 144.0
+    if side == "n":
+        return 0, min(W - 1, int(round(134 * k)))
+    if side == "w":
+        return int(round(4 * k)), W - 1
+    return None
 
 
 def post(full):
